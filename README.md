@@ -145,13 +145,10 @@ the footer meter and nothing else.
 
 The dashboard closes with `escape` or `q` and returns to wherever you opened it from.
 
-**Latency.** Token counting is incremental — each chunk is scanned once and never re-read, so
-absorbing a long response is linear rather than quadratic. The live rate is exact from the
-second chunk of a stream (about 100ms in on v2) with no seed value or smoothing lag, and the
-publish is synchronous, so a chunk is on screen about a millisecond after it arrives. The v2
-display throttle defaults to 8ms; v1 keeps its 50ms default for the costlier toast path. Tune
-with `updateIntervalMs` (display throttle) and `rollingWindowMs` (averaging window); an
-explicit value overrides the default on either host.
+**Refresh cadence.** The meter processes every streamed chunk and refreshes the footer at most
+once per second by default. The first reading appears when enough output has arrived to measure a
+rate. Tune the display cadence with `updateIntervalMs` and the rate's averaging window with
+`rollingWindowMs`.
 
 **Clock note.** The TUI delivers events in ~10ms batches, so wall-clock time inside a handler is
 flush time shared by the whole batch. All timing uses each event's host-stamped `created`.
@@ -180,7 +177,7 @@ Configuration starts with built-in defaults, then merges these sources in order 
 # Core settings
 TPS_METER_ENABLED=true                   # Enable/disable plugin
 TPS_METER_TOAST_FALLBACK=false           # Opt into old toast UI when needed
-TPS_METER_UPDATE_INTERVAL_MS=50          # UI update throttle (ms)
+TPS_METER_UPDATE_INTERVAL_MS=1000          # UI update throttle (ms)
 TPS_METER_INITIAL_DISPLAY_DELAY_MS=10    # Extra delay before the first live reading (ms)
 TPS_METER_ROLLING_WINDOW_MS=1000          # TPS calculation window (ms)
 TPS_METER_FORMAT=compact                  # compact | verbose | minimal (reserved, no effect yet)
@@ -208,7 +205,7 @@ Create `.opencode/tps-meter.json` in your project root:
 {
   "enabled": true,
   "toastFallback": false,
-  "updateIntervalMs": 50,
+  "updateIntervalMs": 1000,
   "initialDisplayDelayMs": 10,
   "rollingWindowMs": 1000,
   "showAverage": true,
@@ -244,7 +241,7 @@ Footer: `92.4 TPS · avg 78.1 · 1,842 tok · 00:23`
 |--------|------|---------|-------------|
 | `enabled` | `boolean` | `true` | Enable/disable the plugin |
 | `toastFallback` | `boolean` | `false` | Emit legacy toast notifications from the server plugin |
-| `updateIntervalMs` | `number` | `50` | UI update interval in milliseconds |
+| `updateIntervalMs` | `number` | `1000` | UI update interval in milliseconds |
 | `initialDisplayDelayMs` | `number` | `10` | Extra delay before the first live reading. A reading also waits until a rate is measurable (about 50ms of output) |
 | `rollingWindowMs` | `number` | `1000` | Rolling window for TPS calculation |
 | `showAverage` | `boolean` | `true` | Show average TPS in display |
@@ -539,7 +536,7 @@ A proxy vocabulary, tool framing, or hidden reasoning can make local counts diff
 
 ### High CPU Usage
 
-- Increase `updateIntervalMs` (try 100ms or 200ms)
+- Increase `updateIntervalMs` to refresh less often
 - Increase `initialDisplayDelayMs` if the first live reading is too jumpy
 - Increase `rollingWindowMs` if using short windows
 - Disable `showElapsed` if not needed

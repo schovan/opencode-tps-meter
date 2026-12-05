@@ -12,7 +12,7 @@ function createMeter(...args: Parameters<typeof createRealMeter>) {
 
 const stableEnv = {
   TPS_METER_ENABLED: "true",
-  TPS_METER_UPDATE_INTERVAL_MS: "50",
+  TPS_METER_UPDATE_INTERVAL_MS: "20",
   TPS_METER_INITIAL_DISPLAY_DELAY_MS: "10",
   TPS_METER_ROLLING_WINDOW_MS: "1000",
   TPS_METER_SHOW_AVERAGE: "true",
@@ -1958,7 +1958,7 @@ describe("tracker rates", () => {
 
 });
 
-describe("publish latency", () => {
+describe("live refresh cadence", () => {
   beforeEach(() => {
     for (const key of Object.keys(stableEnv) as Array<keyof typeof stableEnv>) {
       originalEnv.set(key, process.env[key]);
@@ -1977,34 +1977,61 @@ describe("publish latency", () => {
     originalEnv.clear();
   });
 
-  it("shows nearly every delta instead of dropping updates", async () => {
+  it("coalesces frequent deltas into one update per second by default", async () => {
     const meter = createMeter(loadConfigSync());
-    let updates = 0;
-    meter.subscribe(() => {
-      updates += 1;
-    });
+    const timestamps: number[] = [];
+    meter.subscribe(() => timestamps.push(Date.now()));
 
-    const base = Date.now();
-    const DELTAS = 40;
-    for (let i = 0; i < DELTAS; i++) {
-      meter.handleEvent({
-        id: `e${i}`,
-        created: base + i * 10,
-        type: "session.text.delta",
-        data: { sessionID: "s", assistantMessageID: "m", ordinal: 0, delta: "streamed text " },
-      } as unknown as V2UnknownEvent);
-      await delay(10);
+    try {
+      const sessionID = "s";
+      const base = Date.now();
+      meter.handleEvent(textAt(sessionID, " one", base - 100));
+      meter.handleEvent(textAt(sessionID, " two", base));
+      const first = meter.getSnapshots().get(sessionID);
+      expect(first?.totalTokens).toBe(2);
+
+      for (let i = 0; i < 10; i++) {
+        meter.handleEvent(textAt(sessionID, " more", Date.now()));
+        await delay(15);
+      }
+
+      expect(timestamps).toHaveLength(1);
+      expect(meter.getSnapshots().get(sessionID)).toBe(first);
+      await delay(1000);
+      expect(timestamps).toHaveLength(2);
+      expect(timestamps[1]! - timestamps[0]!).toBeGreaterThanOrEqual(1000);
+      expect(meter.getSnapshots().get(sessionID)?.totalTokens).toBe(12);
+    } finally {
+      meter.dispose();
     }
-    await delay(40);
-    meter.dispose();
+  });
 
-    // Before the wall-clock fix this produced roughly one update per 15 deltas, because a
-    // scheduled publish that failed its guard was dropped and never rescheduled.
-    expect(updates).toBeGreaterThan(DELTAS * 0.8);
+  it("holds the last live rate until the next display interval when output stalls", async () => {
+    const meter = createMeter(loadConfigSync({ rollingWindowMs: 600 }));
+    const timestamps: number[] = [];
+    meter.subscribe(() => timestamps.push(Date.now()));
+
+    try {
+      const base = Date.now();
+      meter.handleEvent(textAt("s", " one", base - 100));
+      meter.handleEvent(textAt("s", " two", base));
+      expect(meter.getSnapshots().get("s")?.instantTps).toBe(10);
+
+      await delay(400);
+      expect(timestamps).toHaveLength(1);
+      expect(meter.getSnapshots().get("s")?.instantTps).toBe(10);
+
+      await delay(700);
+      expect(timestamps).toHaveLength(2);
+      expect(timestamps[1]! - timestamps[0]!).toBeGreaterThanOrEqual(1000);
+      expect(meter.getSnapshots().get("s")?.instantTps).toBe(0);
+    } finally {
+      meter.dispose();
+    }
   });
 
   it("publishes synchronously once the throttle window is open", async () => {
-    const meter = createMeter(loadConfigSync());
+    const meter = createMeter(loadConfigSync({ updateIntervalMs: 20 }));
     let updates = 0;
     meter.subscribe(() => {
       updates += 1;

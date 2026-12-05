@@ -55,7 +55,7 @@ describe("E2E: Plugin Loading", () => {
     expect(config).toBeDefined();
     expect(config.enabled).toBe(true);
     expect(config.toastFallback).toBe(false);
-    expect(config.updateIntervalMs).toBe(50);
+    expect(config.updateIntervalMs).toBe(1000);
     expect(config.initialDisplayDelayMs).toBe(10);
     expect(config.rollingWindowMs).toBe(1000);
     expect(config.format).toBe("compact");
@@ -196,7 +196,7 @@ describe("E2E: Config Validation Edge Cases", () => {
     process.env.TPS_METER_MIN_VISIBLE_TPS = "invalid";
 
     const config = loadConfigSync();
-    expect(config.updateIntervalMs).toBe(50); // Default
+    expect(config.updateIntervalMs).toBe(1000); // Default
     expect(config.rollingWindowMs).toBe(1000); // Default
     expect(config.minVisibleTPS).toBe(0); // Default
   });
@@ -208,7 +208,7 @@ describe("E2E: Config Validation Edge Cases", () => {
     process.env.TPS_METER_ROLLING_WINDOW_MS = "-Infinity";
 
     const config = loadConfigSync();
-    expect(config.updateIntervalMs).toBe(50); // Default
+    expect(config.updateIntervalMs).toBe(1000); // Default
     expect(config.rollingWindowMs).toBe(1000); // Default
   });
 
@@ -220,7 +220,7 @@ describe("E2E: Config Validation Edge Cases", () => {
     process.env.TPS_METER_MIN_VISIBLE_TPS = "-10";
 
     const config = loadConfigSync();
-    expect(config.updateIntervalMs).toBe(50); // Default
+    expect(config.updateIntervalMs).toBe(1000); // Default
     expect(config.rollingWindowMs).toBe(1000); // Default
     expect(config.minVisibleTPS).toBe(0); // Default
   });

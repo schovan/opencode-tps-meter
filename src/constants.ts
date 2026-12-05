@@ -37,16 +37,7 @@ export const MIN_RATE_SPAN_MS = 50;
 // =============================================================================
 
 /** Default UI update interval in milliseconds */
-export const DEFAULT_UPDATE_INTERVAL_MS = 50;
-
-/**
- * Display throttle for the v2 TUI meter (ms).
- *
- * The host flushes events in ~10ms batches, so this is the point past which publishing more
- * often cannot reveal anything new. Updating a slot's text is far cheaper than the v1 toast
- * path, which is why v1 keeps a larger default.
- */
-export const V2_UPDATE_INTERVAL_MS = 8;
+export const DEFAULT_UPDATE_INTERVAL_MS = 1000;
 
 /**
  * Heartbeat for the footer's multi-session aggregate (ms), on both hosts.
@@ -59,8 +50,7 @@ export const V2_UPDATE_INTERVAL_MS = 8;
 export const AGGREGATE_TICK_INTERVAL_MS = 500;
 
 /**
- * How long a live stream may go quiet (ms) before its reading is republished with the rate
- * as of now, and how often that repeats until output resumes or the rate reaches zero.
+ * Minimum delay (ms) between stall checks. The configured display cadence also applies.
  *
  * A reading only changes when output arrives, so without this a stalled stream (rate limit,
  * a slow provider) kept showing its last speed. Comfortably above v2's ~100ms output flush,

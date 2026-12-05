@@ -21,6 +21,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { AGGREGATE_TICK_INTERVAL_MS } from "../constants.js";
 import { defaultConfig, loadConfigSync } from "../config.js";
+import { createPacedFooter } from "../tuiDisplay.js";
 import { formatCacheHit, formatMeterText, formatSessionCacheHit } from "../format.js";
 import type { Config } from "../types.js";
 import {
@@ -265,7 +266,7 @@ function MeterView(props: {
    * The selected session's family and agent names.
    *
    * Split from the snapshot-dependent memo below for the same reason as SidebarPanel: the
-   * tree and names change rarely, while snapshots change on every publish (up to ~125/s).
+   * tree and names change rarely, while snapshots change on every publish.
    * Re-resolves when a session gains its first reading — a new subagent — or when the
    * host's own session store changes underneath it.
    */
@@ -358,13 +359,15 @@ function MeterView(props: {
     return extra.length > 0 ? `${base} · ${extra.join(" · ")}` : base;
   });
 
+  const display = createPacedFooter(line, () => props.input.sessionID, props.config.updateIntervalMs);
+
   // Coloured by what the line shows: the aggregate's own state, or the selected session.
   const reading = () => aggregate()?.reading ?? current() ?? IDLE_READING;
 
   return (
-    <Show when={line()} fallback={<box flexShrink={0} />}>
+    <Show when={display()} fallback={<box flexShrink={0} />}>
       <box flexDirection="row" flexShrink={0}>
-        <text fg={colorForSnapshot(props.theme, props.config, reading())}>{line()}</text>
+        <text fg={colorForSnapshot(props.theme, props.config, reading())}>{display()}</text>
       </box>
     </Show>
   );
@@ -395,7 +398,7 @@ function SidebarPanel(props: {
   statusRevision: () => number;
 }) {
   // Split deliberately: the session tree and each agent's name change rarely, while
-  // snapshots change on every token publish (up to ~125/s). Resolving the family inside the
+  // snapshots change on every rate publish. Resolving the family inside the
   // snapshot-dependent memo re-ran root/family/get for every row on every publish.
   const family = createMemo<Array<{ id: string; label: string; isRoot: boolean }>>(() => {
     const data = props.ctx.data.session;

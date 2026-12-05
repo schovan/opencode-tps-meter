@@ -4,7 +4,7 @@
  */
 
 import type { Config, OpenCodeClient, DisplayState, AgentDisplayState, TokenCacheInfo, UIManager as IUIManager } from "./types.js";
-import { MIN_TOAST_INTERVAL_MS, DEFAULT_TOAST_DURATION_MS, FINAL_STATS_DURATION_MS } from "./constants.js";
+import { DEFAULT_UPDATE_INTERVAL_MS, MIN_TOAST_INTERVAL_MS, DEFAULT_TOAST_DURATION_MS, FINAL_STATS_DURATION_MS } from "./constants.js";
 import { formatCachePercent } from "./format.js";
 
 /** Prompt cache hit rate as a whole-percent string, or null when unknown. */
@@ -38,7 +38,7 @@ export function createUIManager(
     Config,
     "updateIntervalMs" | "format" | "showAverage" | "showInstant" | "showTotalTokens" | "showElapsed" | "showCacheHit" | "enableColorCoding" | "slowTpsThreshold" | "fastTpsThreshold"
   > = {
-    updateIntervalMs: config?.updateIntervalMs ?? 50,
+    updateIntervalMs: config?.updateIntervalMs ?? DEFAULT_UPDATE_INTERVAL_MS,
     format: config?.format ?? "compact",
     showAverage: config?.showAverage ?? true,
     showInstant: config?.showInstant ?? true,
@@ -196,7 +196,7 @@ export function createUIManager(
    * @returns Milliseconds to wait before the message may be shown, or 0 once handled
    */
   function display(message: string, isFinal: boolean = false, instantTps: number = 0): number {
-    const minToastIntervalMs = Math.max(MIN_TOAST_INTERVAL_MS, uiConfig.updateIntervalMs * 2);
+    const minToastIntervalMs = Math.max(MIN_TOAST_INTERVAL_MS, uiConfig.updateIntervalMs);
     const toastDuration = Math.max(DEFAULT_TOAST_DURATION_MS, minToastIntervalMs * 20);
     const now = Date.now();
 

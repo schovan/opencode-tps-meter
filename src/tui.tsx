@@ -15,6 +15,7 @@ import {
   STALL_REPUBLISH_MS,
   TOOL_CALL_FINISH_REASON,
 } from "./constants.js";
+import { createPacedFooter } from "./tuiDisplay.js";
 import { formatMeterText } from "./format.js";
 import type { Config } from "./types.js";
 import {
@@ -203,14 +204,16 @@ function MeterView(props: {
     return snapshot ? formatMeterText(snapshot, props.config) : "";
   });
 
+  const display = createPacedFooter(line, () => props.sessionId, props.config.updateIntervalMs);
+
   // Coloured by what the line shows: the aggregate's own state, or the selected session.
   const reading = () => aggregate()?.reading ?? current() ?? IDLE_READING;
 
   return (
-    <Show when={line()} fallback={<box flexShrink={0} />}>
+    <Show when={display()} fallback={<box flexShrink={0} />}>
       <box flexDirection="row" flexShrink={0}>
         <text fg={colorForSnapshot(props.api.theme.current, props.config, reading())}>
-          {line()}
+          {display()}
         </text>
       </box>
     </Show>
@@ -223,6 +226,7 @@ const tui: TuiPlugin = async (api) => {
     return;
   }
 
+  const stallIntervalMs = Math.max(STALL_REPUBLISH_MS, config.updateIntervalMs);
   const [snapshots, setSnapshots] = createSignal(new Map<string, TuiSnapshot>());
   const sessions = new Map<string, SessionState>();
   // Session-scoped, so it survives resetSession and the reading stays on screen across steps.
@@ -498,16 +502,19 @@ const tui: TuiPlugin = async (api) => {
       publishTimers.delete(sessionId);
       const state = sessions.get(sessionId);
       const now = Date.now();
-      if (
-        state !== undefined &&
-        state.firstTokenAt !== null &&
-        now - state.firstTokenAt >= config.initialDisplayDelayMs &&
-        now - state.lastPublishedAt >= config.updateIntervalMs &&
-        state.tracker.getTotalTokens() > 0 &&
-        state.tracker.getSmoothedTPS() >= config.minVisibleTPS
-      ) {
-        publish(sessionId, true, now);
+      if (!state || state.firstTokenAt === null || state.tracker.getTotalTokens() <= 0 ||
+          state.tracker.getSmoothedTPS() < config.minVisibleTPS) {
+        return;
       }
+      const remaining = Math.max(
+        config.initialDisplayDelayMs - (now - state.firstTokenAt),
+        config.updateIntervalMs - (now - state.lastPublishedAt)
+      );
+      if (remaining > 0) {
+        scheduleActivePublish(sessionId, remaining);
+        return;
+      }
+      publish(sessionId, true, now);
     }, delayMs);
     publishTimers.set(sessionId, timer);
   }
@@ -588,10 +595,17 @@ const tui: TuiPlugin = async (api) => {
     if (!state || !current?.active) {
       return;
     }
-    const instantTps = state.tracker.getInstantTPS(Date.now());
+    const now = Date.now();
+    const remaining = config.updateIntervalMs - (now - state.lastPublishedAt);
+    if (remaining > 0) {
+      stallTimers.set(sessionId, setTimeout(() => republishStalled(sessionId), remaining));
+      return;
+    }
+    state.lastPublishedAt = now;
+    const instantTps = state.tracker.getInstantTPS(now);
     setSnapshots((existing) => new Map(existing).set(sessionId, { ...current, instantTps }));
     if (instantTps > 0) {
-      stallTimers.set(sessionId, setTimeout(() => republishStalled(sessionId), STALL_REPUBLISH_MS));
+      stallTimers.set(sessionId, setTimeout(() => republishStalled(sessionId), stallIntervalMs));
     }
   }
 
@@ -668,7 +682,7 @@ const tui: TuiPlugin = async (api) => {
     state.tracker.recordTokens(tokenCount, now);
     maybePublishActive(sessionId, now);
     clearStallTimer(sessionId);
-    stallTimers.set(sessionId, setTimeout(() => republishStalled(sessionId), STALL_REPUBLISH_MS));
+    stallTimers.set(sessionId, setTimeout(() => republishStalled(sessionId), stallIntervalMs));
     return true;
   }
 

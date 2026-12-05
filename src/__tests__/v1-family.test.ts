@@ -290,8 +290,9 @@ describe("v1 multi-session footer", () => {
     const view = await h.renderView("root-late");
     expect(view.frame()).not.toContain("Σ");
 
-    // No publish follows: the link alone must re-resolve the family.
+    // No token publish follows: the link alone must update the family at the next refresh.
     h.emitSessionCreated("child-late", "root-late");
+    await delay(Number(stableEnv.TPS_METER_UPDATE_INTERVAL_MS) + 20);
     await view.setup.renderOnce();
     expect(view.frame()).toMatch(/TPS Σ \d+/);
   });

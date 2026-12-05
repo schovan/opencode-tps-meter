@@ -25,10 +25,8 @@ import {
   INVALID_FINISH_REASONS,
   MAX_MESSAGE_AGE_MS,
   MAX_RETAINED_SNAPSHOTS,
-  DEFAULT_UPDATE_INTERVAL_MS,
   STALL_REPUBLISH_MS,
   TOOL_CALL_FINISH_REASON,
-  V2_UPDATE_INTERVAL_MS,
 } from "../constants.js";
 import type { Config, TPSTracker } from "../types.js";
 import type {
@@ -281,17 +279,8 @@ function asMeterEvent(event: V2UnknownEvent): V2AnyMeterEvent | undefined {
 }
 
 export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
-  /**
-   * Display throttle for v2.
-   *
-   * The host delivers events in ~10ms batches, so publishing faster than that cannot show
-   * anything new — this is the useful floor. The v1 default (50ms) exists for the toast path,
-   * which is far more expensive to update; an explicit user setting still wins.
-   */
-  const publishIntervalMs =
-    config.updateIntervalMs === DEFAULT_UPDATE_INTERVAL_MS
-      ? V2_UPDATE_INTERVAL_MS
-      : config.updateIntervalMs;
+  const publishIntervalMs = config.updateIntervalMs;
+  const stallIntervalMs = Math.max(STALL_REPUBLISH_MS, publishIntervalMs);
 
   const sessions = new Map<string, SessionState>();
   const metrics = createMetrics();
@@ -434,13 +423,20 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     if (!state || !current?.active || state.lastTokenAt === null || state.lastTokenWallAt === null) {
       return;
     }
-    const hostNow = state.lastTokenAt + (Date.now() - state.lastTokenWallAt);
+    const wallNow = Date.now();
+    const remaining = publishIntervalMs - (wallNow - state.lastPublishedWallAt);
+    if (remaining > 0) {
+      stallTimers.set(sessionID, setTimeout(() => republishStalled(sessionID), remaining));
+      return;
+    }
+    state.lastPublishedWallAt = wallNow;
+    const hostNow = state.lastTokenAt + (wallNow - state.lastTokenWallAt);
     const instantTps = state.tracker.getInstantTPS(hostNow);
     mutateSnapshots((draft) => {
       draft.set(sessionID, { ...current, instantTps });
     });
     if (instantTps > 0) {
-      stallTimers.set(sessionID, setTimeout(() => republishStalled(sessionID), STALL_REPUBLISH_MS));
+      stallTimers.set(sessionID, setTimeout(() => republishStalled(sessionID), stallIntervalMs));
     }
   }
 
@@ -727,6 +723,11 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       if (startupElapsed(state, Date.now(), state.lastTokenAt) < config.initialDisplayDelayMs) {
         return;
       }
+      const remaining = publishIntervalMs - (Date.now() - state.lastPublishedWallAt);
+      if (remaining > 0) {
+        scheduleActivePublish(sessionID, remaining);
+        return;
+      }
       publish(sessionID, true, state.lastTokenAt);
     }, delayMs);
     publishTimers.set(sessionID, timer);
@@ -787,7 +788,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     state.tracker.recordTokens(tokenCount, at);
     maybePublishActive(sessionID, at);
     clearStallTimer(sessionID);
-    stallTimers.set(sessionID, setTimeout(() => republishStalled(sessionID), STALL_REPUBLISH_MS));
+    stallTimers.set(sessionID, setTimeout(() => republishStalled(sessionID), stallIntervalMs));
   }
 
   function contentKey(event: V2SessionTextDelta | V2SessionReasoningDelta | V2SessionContentEnded): string {

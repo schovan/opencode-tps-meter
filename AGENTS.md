@@ -28,6 +28,7 @@ OpenCode plugin that tracks AI token throughput in real-time. Displays TPS stati
 │   ├── config.ts         # Config loading (env + JSON + v2 inline options) - shared
 │   ├── constants.ts      # Shared constants
 │   ├── format.ts         # Shared meter text formatting (v1 + v2 render identically)
+│   ├── tuiDisplay.ts     # Shared footer refresh cadence
 │   ├── agentName.ts      # v1 message-payload agent name extraction (server + TUI share it)
 │   ├── ui.ts             # v1 toast/throttling manager (no v2 equivalent)
 │   ├── v2/
@@ -249,9 +250,11 @@ from event `created` or v1's `info.time.completed`, which a remote service can s
 8. Calibration is a size-weighted ratio of sums (`CALIBRATION_MEMORY_TOKENS`), persisted per
    model in the ledger: tiny tool steps read ~2x (provider counts call framing) and must not
    swing it.
-9. A live stream that goes quiet for `STALL_REPUBLISH_MS` is republished with the rate as of
-   now, until output resumes or it reaches zero; otherwise a stalled stream holds its last
-   speed.
+9. Stall checks start after the greater of `STALL_REPUBLISH_MS` and the display interval.
+   A stalled reading follows the same publish throttle as a streaming reading.
+10. The shared footer coalesces numeric changes from streaming, settlement, and subagents
+    at the configured display interval. A newly selected session can show its first reading
+    immediately.
 
 **Cumulative vs per-step.** `session.step.ended.tokens` is a PER-STEP DELTA;
 `session.usage.updated.tokens` is a CUMULATIVE SESSION TOTAL that also includes auto-title and
@@ -286,7 +289,7 @@ rate, because the slow/fast thresholds are per-stream figures. Line format:
 `TPS Σ 318 | main 63 | explore 91 | …` (note the space after Σ).
 
 Reactivity: family resolution is memoised on the set of sessions that have a reading
-(`sameIDs`) — never inside the snapshot-dependent memo, which re-runs up to ~125/s. Nothing
+(`sameIDs`) — keep it outside the snapshot-dependent memo, which re-runs on every publish. Nothing
 publishes once every stream goes quiet, so a 500ms heartbeat (`AGGREGATE_TICK_INTERVAL_MS`)
 re-runs the recency filter; it is owned by the footer component (`createEffect`/`onCleanup`)
 and runs only while the aggregate line is on screen. Every host-API access is wrapped, and a
@@ -346,7 +349,7 @@ the server configuration. Earlier v2 builds may also require the entry under `pl
 ### Environment Variables
 - `TPS_METER_ENABLED` (boolean)
 - `TPS_METER_TOAST_FALLBACK` (boolean, default: false; v1 only)
-- `TPS_METER_UPDATE_INTERVAL_MS` (number, default: 50)
+- `TPS_METER_UPDATE_INTERVAL_MS` (number, default: 1000)
 - `TPS_METER_INITIAL_DISPLAY_DELAY_MS` (number, default: 10)
 - `TPS_METER_ROLLING_WINDOW_MS` (number, default: 1000)
 - `TPS_METER_MIN_VISIBLE_TPS` (number, default: 0)
