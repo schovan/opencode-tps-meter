@@ -183,8 +183,7 @@ Never import `src/ui.ts` or `src/types.ts` event types from v2 code — those ar
 
 Use the active model's encoding for the accumulated content of each part. A BPE merge can
 decrease the token total, so forward signed changes to the tracker. Use the same timestamp
-path for text, reasoning, and tool arguments. Label oc-tokenizer proxy mappings and report
-missing encodings in the meter.
+path for text, reasoning, and tool arguments. Label registry proxies and the `o200k_base` fallback as approximate.
 
 ### Event Flow (v1)
 1. `message.part.updated` → Count delta tokens → Update tracker → Throttled UI update

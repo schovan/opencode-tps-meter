@@ -9,6 +9,8 @@
 import type { Config } from "./types.js";
 import type { TokenizerStatus } from "./modelTokenizer.js";
 
+export const TOKENIZER_LOAD_ERROR_TEXT = "TPS paused (tokenizer load error)";
+
 /** Minimum shape needed to render a meter reading, satisfied by v1 and v2 snapshots alike. */
 export interface MeterReading {
   instantTps: number;
@@ -115,7 +117,7 @@ export function formatMeterText(reading: MeterReading, config: Config): string {
 
   const rateUnavailable = reading.tokenizerStatus === "unavailable" && !reading.providerStepRate;
   if (rateUnavailable) {
-    parts.push("TPS unavailable (no model tokenizer)");
+    parts.push(TOKENIZER_LOAD_ERROR_TEXT);
   } else {
     if (config.showInstant) parts.push(`${displayTps.toFixed(1)} TPS`);
     if (config.showAverage) parts.push(`avg ${reading.avgTps.toFixed(1)}`);

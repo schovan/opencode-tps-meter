@@ -500,7 +500,7 @@ function SidebarPanel(props: {
               <text fg={row.running ? props.theme.text.default : props.theme.text.subdued}>
                 {`${row.isRoot ? ">" : " "} ${row.label} ${
                   row.providerStepRate ? `${tps(row.tps)} step avg` :
-                  row.tokenizerStatus === "unavailable" ? "tokenizer unavailable" :
+                  row.tokenizerStatus === "unavailable" ? "tokenizer load error" :
                   `${row.tokenizerStatus === "proxy" ? "~" : ""}${tps(row.tps)} t/s ${row.tokens} tok`
                 }`}
               </text>

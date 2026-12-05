@@ -243,7 +243,7 @@ export function formatAggregateLine(entries: readonly AgentMeterEntry[]): string
   const shown = entries.slice(0, MAX_METER_ENTRIES);
   const parts = shown.map((entry) => {
     if (entry.providerStepRate) return `${entry.label} ${Math.round(entry.tps)} (step avg)`;
-    if (entry.tokenizerStatus === "unavailable") return `${entry.label} tokenizer unavailable`;
+    if (entry.tokenizerStatus === "unavailable") return `${entry.label} tokenizer load error`;
     const prefix = entry.tokenizerStatus === "proxy" ? "~" : "";
     return `${entry.label} ${prefix}${Math.round(entry.tps)}`;
   });

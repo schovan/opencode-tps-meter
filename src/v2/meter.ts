@@ -520,13 +520,14 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
   function derivedFields(sessionID: string, avgTps: number) {
     const turn = metrics.turnOf(sessionID);
     const attribution = metrics.attributionOf(sessionID);
+    const state = sessions.get(sessionID);
     return {
       ttftMs: turn.ttftMs,
       toolMs: turn.toolMs,
       generationTps: avgTps,
       modelKey: attribution.key,
       agent: attribution.agent,
-      tokenizerStatus: sessions.get(sessionID)?.tokenizer?.status ?? ("unavailable" as const),
+      tokenizerStatus: state?.tokenizer?.status ?? (state?.showedUnavailable ? "unavailable" as const : undefined),
       interrupted: turn.interrupted,
     };
   }
@@ -762,7 +763,8 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
   function countDelta(sessionID: string, key: string, delta: string, at: number): void {
     metrics.onFirstToken(sessionID, at);
     const state = getSessionState(sessionID);
-    if (!state.tokenizer) {
+    const tokenizer = state.tokenizer ??= resolveModelTokenizer(undefined, undefined);
+    if (!tokenizer) {
       if (!state.showedUnavailable) {
         state.showedUnavailable = true;
         state.lastTokenWallAt = Date.now();
@@ -774,7 +776,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     const cache = getStreamCache(sessionID);
     let counter = cache.get(key);
     if (!counter) {
-      counter = createStreamCounter(state.tokenizer);
+      counter = createStreamCounter(tokenizer);
       cache.set(key, counter);
     }
     recordTokens(sessionID, counter.add(delta), at);

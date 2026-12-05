@@ -6,7 +6,7 @@
 import type { TokenizerStatus } from "./modelTokenizer.js";
 import type { DisplayTokenSource, Config, OpenCodeClient, DisplayState, AgentDisplayState, TokenCacheInfo, UIManager as IUIManager } from "./types.js";
 import { MIN_TOAST_INTERVAL_MS, DEFAULT_TOAST_DURATION_MS, FINAL_STATS_DURATION_MS } from "./constants.js";
-import { formatCachePercent } from "./format.js";
+import { formatCachePercent, TOKENIZER_LOAD_ERROR_TEXT } from "./format.js";
 
 /** Prompt cache hit rate as a whole-percent string, or null when unknown. */
 function formatCacheHit(cache?: TokenCacheInfo): string | null {
@@ -84,7 +84,7 @@ export function createUIManager(
     const parts: string[] = [];
 
     if (state.tokenizerStatus === "unavailable" && !state.providerStepRate) {
-      parts.push("TPS unavailable (no model tokenizer)");
+      parts.push(TOKENIZER_LOAD_ERROR_TEXT);
     } else if (uiConfig.showInstant || uiConfig.showAverage) {
       const tpsParts: string[] = [];
       if (uiConfig.showInstant) {
@@ -119,7 +119,7 @@ export function createUIManager(
   }
 
   function formatAgentLine(agent: AgentDisplayState): string {
-    if (agent.tokenizerStatus === "unavailable") return `${agent.label} TPS unavailable (no model tokenizer)`;
+    if (agent.tokenizerStatus === "unavailable") return `${agent.label} ${TOKENIZER_LOAD_ERROR_TEXT}`;
     const segments: string[] = [];
 
     if (uiConfig.showInstant || uiConfig.showAverage) {

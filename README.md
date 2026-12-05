@@ -383,10 +383,12 @@ The meter uses the provider and model ID from each assistant step to select an e
 | Reading | When it appears |
 |---|---|
 | `TPS` | The model has a known encoding. Selected OpenAI families use `o200k_base` or `cl100k_base`, including recognized IDs on routes such as OpenCode, GitHub Copilot, OpenRouter, and the OpenAI API. [OpenAI's encoding map](https://github.com/openai/tiktoken/blob/main/tiktoken/model.py) |
-| `approx. tokenizer` or `~` | The active model has a proxy mapping in oc-tokenizer's registry. Version 1.0.7 has 26 OpenCode model entries, including Big Pickle, DeepSeek V4 Flash Free, and Nemotron 3 Ultra Free. The counts come from the proxy vocabulary. |
-| `TPS unavailable (no model tokenizer)` | Neither a known encoding nor a registry proxy matches. Examples include unlisted Claude and Gemini models and GPT-OSS, which requires an encoding oc-tokenizer does not ship. |
+| `approx. tokenizer` or `~` | Uses the model's proxy mapping from oc-tokenizer's registry, or the `o200k_base` fallback for an unmapped model. |
+| `TPS paused (tokenizer load error)` | The installed tokenizer failed to load every available vocabulary. |
 | `provider usage / step time` | A settled step has provider usage and step timing but no local count. This is a whole-step average. |
 | `tok reported` | The total uses provider-reported output plus reasoning usage. This total can include hidden reasoning. |
+
+Local aliases such as `llama-cpp/Qwen4-35B-A3B-UD-IQ4_XS` automatically receive `o200k_base`. Of the four encodings shipped by oc-tokenizer, it had the lowest overall token-count error in a 26-sample comparison against the Qwen4 reference, covering reasoning, English answers, code, Chinese, and multilingual text. [Qwen4 reference tokenizer](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c/README-tokenizer.md)
 
 The old `fallbackTokenHeuristic` and `TPS_METER_FALLBACK_HEURISTIC` settings are accepted and ignored. Saved heuristic calibration factors and oc-tokenizer's chat-overhead multipliers have no effect on the meter. Historical throughput ledger entries remain available in the dashboard.
 

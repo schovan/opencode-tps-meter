@@ -10,6 +10,7 @@ const openAI = resolveModelTokenizer("openai", "gpt-5.4")!;
 const legacy = resolveModelTokenizer("openai", "gpt-4")!;
 const proxy = resolveModelTokenizer("opencode", "big-pickle")!;
 const claudeProxy = resolveModelTokenizer("opencode", "nemotron-3-ultra-free")!;
+const localQwen = { providerID: "llama-cpp", id: "Qwen4-35B-A3B-UD-IQ4_XS" };
 
 describe("model tokenization", () => {
   it("matches the OpenAI cookbook token counts for English, Japanese, and arithmetic", () => {
@@ -25,7 +26,7 @@ describe("model tokenization", () => {
     expect(openAI.count("<|endoftext|>")).toBe(7);
   });
 
-  it("uses explicit cloud model IDs and reports proxy and missing encodings", () => {
+  it("prefers native encodings and registry proxies before the general fallback", () => {
     expect(resolveModelTokenizer("openrouter", "openai/gpt-5.4")?.status).toBe("model");
     expect(resolveModelTokenizer("opencode-go", "gpt-5.4")?.encoding).toBe("o200k_base");
     expect(resolveModelTokenizer("openai-chatgpt", "gpt-5.3-codex")?.status).toBe("model");
@@ -38,8 +39,11 @@ describe("model tokenization", () => {
       ["openai", "gpt-oss-120b"], ["anthropic", "claude-sonnet-4-6"],
       ["google", "gemini-3.1-pro"], ["custom-provider", "gpt-5.4"],
       ["opencode", "unknown"], ["openai", "constructor"],
+      [localQwen.providerID, localQwen.id], [undefined, undefined],
     ]) {
-      expect(resolveModelTokenizer(provider, model)).toBeUndefined();
+      const fallback = resolveModelTokenizer(provider, model);
+      expect(fallback?.status).toBe("proxy");
+      expect(fallback?.encoding).toBe("o200k_base");
     }
   });
 
@@ -158,7 +162,7 @@ describe("OpenCode 2 tokenized streams", () => {
     expect(ledger.meanTps("openai/gpt-5.4")).toBe(60);
   });
 
-  it("marks proxy counts, switches tokenizers by step, and has no numeric fallback", () => {
+  it("switches between a registry proxy, the local Qwen fallback, and a native encoder", async () => {
     const meter = createMeter(config);
     try {
       const now = Date.now();
@@ -170,21 +174,34 @@ describe("OpenCode 2 tokenized streams", () => {
       expect(formatMeterText(approx, config)).toContain("approx. tokenizer");
       emit(meter, "session.step.ended", now + 300, { finish: "stop", tokens: { output: 20 } });
 
-      emit(meter, "session.step.started", now + 400, { model: { providerID: "google", id: "gemini-3.1-pro" } });
-      emit(meter, "session.text.delta", now + 500, { ordinal: 0, delta: "hello" });
-      const unavailable = meter.getSnapshots().get(sessionID)!;
-      expect(unavailable.tokenizerStatus).toBe("unavailable");
-      expect(unavailable.totalTokens).toBe(0);
-      expect(formatMeterText(unavailable, config)).toBe("TPS unavailable (no model tokenizer)");
+      emit(meter, "session.step.started", now + 400, { model: localQwen });
+      emit(meter, "session.reasoning.delta", now + 500, { ordinal: 0, delta: "abcdefg" });
+      emit(meter, "session.reasoning.delta", now + 600, { ordinal: 0, delta: "h next step" });
+      const reasoning = meter.getSnapshots().get(sessionID)!;
+      expect(reasoning.tokenizerStatus).toBe("proxy");
+      expect(reasoning.totalTokens).toBe(3);
+      expect(formatMeterText(reasoning, config)).toContain("10.0 TPS");
+      expect(formatMeterText(reasoning, config)).toContain("approx. tokenizer");
 
-      emit(meter, "session.step.ended", now + 600, { finish: "stop", tokens: { output: 3, reasoning: 3 } });
+      emit(meter, "session.reasoning.ended", now + 650, { ordinal: 0, text: "abcdefgh next step" });
+      emit(meter, "session.text.delta", now + 700, { ordinal: 0, delta: "Hello" });
+      emit(meter, "session.text.delta", now + 800, { ordinal: 0, delta: " world" });
+      await Bun.sleep(25);
+      const answer = meter.getSnapshots().get(sessionID)!;
+      expect(answer.totalTokens).toBe(5);
+      expect(formatMeterText(answer, config)).toContain("10.0 TPS");
+      expect(formatMeterText(answer, config)).toContain("approx. tokenizer");
+
+      emit(meter, "session.step.ended", now + 900, { finish: "stop", tokens: { output: 3, reasoning: 3 } });
       const reported = meter.getSnapshots().get(sessionID)!;
       expect(reported.totalTokens).toBe(6);
-      expect(formatMeterText(reported, config)).toContain("provider usage / step time");
+      expect(reported.avgTps).toBe(answer.avgTps);
+      expect(reported.providerStepRate).toBe(false);
+      expect(formatMeterText(reported, config)).toContain("6 tok reported");
 
-      emit(meter, "session.step.started", now + 700, { model: { providerID: "openai", id: "gpt-4" } });
-      emit(meter, "session.text.delta", now + 800, { ordinal: 0, delta: "お誕生日" });
-      emit(meter, "session.text.delta", now + 900, { ordinal: 0, delta: "おめでとう" });
+      emit(meter, "session.step.started", now + 1000, { model: { providerID: "openai", id: "gpt-4" } });
+      emit(meter, "session.text.delta", now + 1100, { ordinal: 0, delta: "お誕生日" });
+      emit(meter, "session.text.delta", now + 1200, { ordinal: 0, delta: "おめでとう" });
       expect(meter.getSnapshots().get(sessionID)?.tokenizerStatus).toBe("model");
       expect(meter.getSnapshots().get(sessionID)?.totalTokens).toBe(9);
     } finally {

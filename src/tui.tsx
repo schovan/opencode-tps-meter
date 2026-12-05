@@ -562,7 +562,7 @@ const tui: TuiPlugin = async (api) => {
       totalTokens,
       elapsedMs,
       active: false,
-      tokenizerStatus: state?.tokenizerStatus ?? "unavailable" as const,
+      tokenizerStatus: state?.tokenizerStatus,
       providerStepRate: reading.providerStepRate,
       providerReported: reading.providerReported,
       cacheReadTokens: state?.cacheReadTokens ?? 0,
@@ -656,7 +656,7 @@ const tui: TuiPlugin = async (api) => {
     sessionId: string, messageId: string, partId: string, text: string, snapshot: boolean
   ): void {
     if (!text || messageRoles.get(sessionId)?.get(messageId) !== "assistant") return;
-    const model = messageModels.get(messageId);
+    const model = messageModels.get(messageId) ?? resolveModelTokenizer(undefined, undefined);
     const state = getSessionState(sessionId);
     if (!model) {
       if (state.tokenizerStatus !== "unavailable") {

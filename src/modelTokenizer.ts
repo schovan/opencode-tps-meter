@@ -42,17 +42,7 @@ function openAiEncoding(providerID: string, modelID: string): EncodingName | und
   }
 }
 
-export function resolveModelTokenizer(
-  providerID: unknown,
-  modelID: unknown
-): ModelTokenizer | undefined {
-  if (typeof providerID !== "string" || typeof modelID !== "string") return;
-  const native = openAiEncoding(providerID, modelID);
-  const modelKey = `${providerID}/${modelID}`;
-  const proxy = Object.hasOwn(registry, modelKey) ? registry[modelKey].encoding : undefined;
-  const encoding = native ?? proxy;
-  if (!encoding) return;
-
+function countFor(encoding: EncodingName): ((text: string) => number) | undefined {
   if (!loaded.has(encoding)) {
     try {
       // Share the vocabulary and a small merge cache across streams. Empty special
@@ -63,6 +53,28 @@ export function resolveModelTokenizer(
       loaded.set(encoding, undefined);
     }
   }
-  const count = loaded.get(encoding);
-  if (count) return { encoding, status: native ? "model" : "proxy", count };
+  return loaded.get(encoding);
+}
+
+export function resolveModelTokenizer(
+  providerID: unknown,
+  modelID: unknown
+): ModelTokenizer | undefined {
+  const provider = typeof providerID === "string" ? providerID : "";
+  const id = typeof modelID === "string" ? modelID : "";
+  const native = openAiEncoding(provider, id);
+  const modelKey = `${provider}/${id}`;
+  const proxy = Object.hasOwn(registry, modelKey) ? registry[modelKey].encoding : undefined;
+  // o200k_base had the lowest total count error against the Qwen4 reference
+  // across reasoning, replies, code, Chinese, and multilingual samples.
+  const preferred = native ?? proxy ?? "o200k_base";
+  const count = countFor(preferred);
+  if (count) return { encoding: preferred, status: native ? "model" : "proxy", count };
+
+  // A vocabulary failed to load. Reuse an available BPE encoding if possible.
+  for (const encoding of ["o200k_base", "cl100k_base", "p50k_base", "claude"] as const) {
+    if (encoding === preferred) continue;
+    const fallback = countFor(encoding);
+    if (fallback) return { encoding, status: "proxy", count: fallback };
+  }
 }

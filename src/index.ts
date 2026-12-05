@@ -623,7 +623,7 @@ function handleMessagePartUpdated(event: MessageEvent): void {
     return;
   }
 
-  const model = messageModels.get(messageId);
+  const model = messageModels.get(messageId) ?? resolveModelTokenizer(undefined, undefined);
   const sessionState = getOrCreateSessionState(sessionId);
   const messageTracker = getOrCreateMessageTrackerState(sessionId, messageId);
   messageTracker.tokenizerStatus = model?.status ?? "unavailable";
