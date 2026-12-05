@@ -130,6 +130,8 @@ function createMessageUpdatedEvent(
         id: messageId,
         sessionID: sessionId,
         role: "assistant",
+        providerID: "openai",
+        modelID: "gpt-5",
         time: status === "complete" ? { created: now, completed: completedAt } : { created: now },
         tokens: { input: 0, output: 0 },
         finish: status === "complete" ? "stop" : undefined,

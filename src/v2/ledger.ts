@@ -20,7 +20,9 @@ export interface LedgerEntry {
   samples: number;
   /** Provider-reported tokens, summed. */
   tokens: number;
-  /** Milliseconds spent generating those tokens, summed. Tool execution is never inside. */
+  /** Local tokens used for throughput, or the legacy total for existing entries. */
+  rateTokens?: number;
+  /** Duration of all measured windows in milliseconds. */
   generationMs: number;
   /** Provider-reported cost, summed. */
   cost: number;
@@ -33,27 +35,16 @@ export interface LedgerEntry {
   ttftSamples: number;
 }
 
-/** A model's learned heuristic-to-provider token ratio. See v2/metrics.ts. */
-export interface CalibrationEntry {
-  factor: number;
-  samples: number;
-  /** Heuristic tokens behind the factor. */
-  weight?: number;
-}
-
 export interface LedgerData {
   version: number;
   models: Record<string, LedgerEntry>;
-  /**
-   * Per-model token calibration. Persisted so a new session's live rate is corrected from
-   * its first token, instead of running uncalibrated until its first step settles.
-   */
-  calibration?: Record<string, CalibrationEntry>;
+
 }
 
 export interface StepMeasurement {
   modelKey: string;
   tokens: number;
+  rateTokens?: number;
   generationMs: number;
   cost: number;
   ttftMs: number;
@@ -65,13 +56,6 @@ export interface V2Ledger {
   read(): LedgerData;
   /** Mean tokens/sec for a model, or 0 when unmeasured. */
   meanTps(modelKey: string): number;
-  /** Saved per-model calibration, to seed the meter at startup. */
-  calibrations(): Record<string, CalibrationEntry>;
-  recordCalibration(modelKey: string, entry: CalibrationEntry): void;
-  /**
-   * Clears the throughput rollup. Calibration is kept: it describes the model's tokenizer,
-   * not its speed, and keeps refining itself step by step anyway.
-   */
   clear(): void;
 }
 
@@ -141,11 +125,11 @@ export function createLedger(storage?: V2Storage): V2Ledger {
 
   return {
     record(measurement) {
-      const { modelKey, tokens, generationMs, cost, ttftMs } = measurement;
+      const { modelKey, tokens, rateTokens = tokens, generationMs, cost, ttftMs } = measurement;
       if (!modelKey || tokens <= 0 || generationMs <= 0) {
         return;
       }
-      const tps = tokens / (generationMs / 1000);
+      const tps = rateTokens / (generationMs / 1000);
       if (!Number.isFinite(tps) || tps <= 0) {
         return;
       }
@@ -156,6 +140,7 @@ export function createLedger(storage?: V2Storage): V2Ledger {
         }
         const entry = draft.models[modelKey] ?? emptyEntry();
         entry.samples += 1;
+        entry.rateTokens = (entry.rateTokens ?? entry.tokens) + rateTokens;
         entry.tokens += tokens;
         entry.generationMs += generationMs;
         entry.cost += cost > 0 ? cost : 0;
@@ -177,21 +162,7 @@ export function createLedger(storage?: V2Storage): V2Ledger {
       if (!entry || entry.generationMs <= 0) {
         return 0;
       }
-      return entry.tokens / (entry.generationMs / 1000);
-    },
-
-    calibrations() {
-      const saved = read().calibration;
-      return saved ? { ...saved } : {};
-    },
-
-    recordCalibration(modelKey, entry) {
-      if (!modelKey || !Number.isFinite(entry.factor) || entry.factor <= 0) {
-        return;
-      }
-      mutate((draft) => {
-        draft.calibration = { ...(draft.calibration ?? {}), [modelKey]: { ...entry } };
-      });
+      return (entry.rateTokens ?? entry.tokens) / (entry.generationMs / 1000);
     },
 
     clear() {

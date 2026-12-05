@@ -9,7 +9,6 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Bun](https://img.shields.io/badge/Bun-Runtime-000?logo=bun&logoColor=white)](https://bun.sh)
 [![OpenCode](https://img.shields.io/badge/OpenCode-Plugin-7C3AED?logo=code&logoColor=white)](https://opencode.ai)
-[![NPM Version](https://img.shields.io/npm/v/opencode-tps-meter.svg)](https://www.npmjs.com/package/opencode-tps-meter)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 </div>
@@ -28,10 +27,9 @@ A live tokens-per-second meter plugin for OpenCode. Track AI token throughput in
 
 ## Features
 
-- **Runs on both OpenCode generations** — one package, v1 (`opencode`) and v2 (`opencode2`)
-- **Accurate live rate** — every chunk is rated over the interval it was generated in, so the reading is exact from the second chunk, never spikes at the start, and falls when a stream stalls
-- **Exact final totals on v2** — provider-reported token counts replace the heuristic estimate when the turn ends
-- **Calibrated estimate on v2** — the live token estimate is corrected against provider counts, learned and saved per model
+- **Runs on both OpenCode generations** — one package, v1 and v2
+- **Live tokenized throughput** — Uses the active model's encoding for text and streamed reasoning, with rolling and average TPS.
+- **Provider-reported usage** — Shows the step's reported output total when available.
 - **Subagent throughput** — while subagents run, the footer shows `TPS Σ … | main … | explore …` on both hosts
 - **Prompt cache hit rate** — `cache 91% · session cache 64%` once a step settles
 - **Time to first token on v2** — in the detailed footer and the dashboard, and in the compact footer with `showTtft`
@@ -44,15 +42,14 @@ A live tokens-per-second meter plugin for OpenCode. Track AI token throughput in
 - **Opt-in Toast Fallback** — Legacy toast UI is disabled by default; enable it only for older OpenCode surfaces
 - **Zero Console Logging** — Safe for TUI environments (no console.* calls)
 - **Dual Format** — ESM and CommonJS builds for maximum compatibility
-- **Heuristic Token Counting** — Fast approximation without heavy dependencies
 
 ---
 
 ## OpenCode version support
 
-One package supports both OpenCode generations. They install as separate binaries (`opencode` and `opencode2`) and can run side by side.
+One build supports OpenCode v1 and v2. This fork was checked with OpenCode 2.4.5 on Windows.
 
-| | OpenCode v1 (`opencode`) | OpenCode v2 (`opencode2`) |
+| | OpenCode v1 | OpenCode v2 |
 |---|---|---|
 | Config key | `"plugin"` | `"plugins"` |
 | Meter renders in | TUI session prompt | TUI prompt footer status |
@@ -60,89 +57,49 @@ One package supports both OpenCode generations. They install as separate binarie
 | Default export shape | function *or* `{ id, server }` | `{ id, setup }` (object required) |
 | Toast fallback | Available (opt-in) | Not available — v2 server plugins have no UI surface |
 
-> Tested on OpenCode v2 (server reports `features: server+tui, status: active`), whose shipped binary implements the v2 TUI plugin API this package targets — its own built-in TUI plugins (`opencode.notifications`, `diff-viewer`) use `Plugin.define({ id, setup })` with `ctx.ui.slot({ append, render })` and `ctx.data.on(...)`.
-
----
-
 ## Installation
 
-### OpenCode v1
+This branch is available as source on the [GitHub fork](https://github.com/schovan/opencode-tps-meter/tree/model-tokenization).
 
-Install with OpenCode's plugin installer so the persistent TUI entrypoint is registered:
-
-```bash
-opencode plug opencode-tps-meter@latest
+```sh
+git clone --branch model-tokenization https://github.com/schovan/opencode-tps-meter.git
+cd opencode-tps-meter
+bun install --frozen-lockfile
+bun run build
 ```
 
-For manual installation, add the package to your TUI config (`~/.config/opencode/tui.json` or `tui.jsonc`) for persistent display:
+### OpenCode 2
+
+Replace the existing `opencode-tps-meter` entry in your global or project `opencode.json(c)` with the absolute file URL to the built `dist` directory. Keep other plugins in the list.
 
 ```json
 {
-  "plugin": ["opencode-tps-meter@latest"]
+  "plugins": ["file:///C:/Users/you/Projects/opencode-tps-meter/dist"]
 }
 ```
 
-### OpenCode v2 (`opencode2`)
+On macOS or Linux, use a path such as `file:///home/you/projects/opencode-tps-meter/dist`. Restart OpenCode after building. OpenCode 2.4.5 discovers the TUI entry from the server configuration. Remove the old package entry from `cli.json` if present. For earlier v2 builds that read TUI plugins from `cli.json`, replace that entry with the local path under `plugins`. [OpenCode CLI plugin documentation](https://opencode.ai/docs/cli/plugins)
 
-```bash
-npm install opencode-tps-meter
-```
-
-v2 replaced layered `tui.json(c)` files with a single global `cli.json`, and renamed the plugin config key to `plugins`. Register in `opencode.json`:
-
-```json
-{
-  "plugins": ["opencode-tps-meter@latest"]
-}
-```
-
-The single package name is all you need — the default export carries both plugin shapes, so v1 reads `server` and v2 reads `setup`.
-
-> **Do not use subpath specifiers in `plugins`.** v2 treats every string in that array as an npm package name or a local path, so `"opencode-tps-meter/v2"` is not resolved as a subpath — it is attempted as a package install and fails. The `opencode-tps-meter/v2` and `/v2/tui` exports exist for programmatic `import` only.
-
-v2 also accepts inline options, which take priority over config files and environment variables:
+Inline options continue to work:
 
 ```json
 {
   "plugins": [
     {
-      "package": "opencode-tps-meter@latest",
+      "package": "file:///C:/Users/you/Projects/opencode-tps-meter/dist",
       "options": { "showElapsed": true, "enableColorCoding": true }
     }
   ]
 }
 ```
 
----
+### OpenCode 1
 
-## Quick Start
+Replace the existing entry in `tui.json(c)` under `plugin` with the same `file:///…/dist` URL. For the opt-in v1 toast fallback, also use that path under `plugin` in `opencode.json(c)` and set `toastFallback: true`.
 
-The plugin hooks into OpenCode events and starts tracking TPS after installation.
+### Verify installation
 
-On v1, the meter renders in the session prompt area via `opencode-tps-meter/tui`. OpenCode's installer detects that entrypoint; manual installs need the package listed in TUI config.
-
-On v2, TUI plugins are registered in the global `~/.config/opencode/cli.json` under `plugins` (auto-migrated from v1's `tui.json`). Per OpenCode's loader spec, a package with an `exports` map is resolved via `./tui` or `./server` and **never** falls back to `exports["."]`, so this package publishes both.
-
-**Registering a local checkout on v2:** point the entry at the built `dist` directory, not the
-repository root, and use the same path in `opencode.json` and `cli.json`:
-
-```json
-{ "plugins": ["file:///abs/path/to/opencode-tps-meter/dist"] }
-```
-
-For a local directory the loader resolves files by path (`<dir>/server` or `<dir>/index` for the
-server, `<dir>/tui` for the TUI, trying the usual extensions) and never reads `package.json`
-`exports`. The repository root has no `index.*` of its own, so it is skipped without an error;
-`dist/` contains both `index.mjs` and `tui.mjs`. `exports` is only used for npm-package specs
-(`"opencode-tps-meter"`).
-
-**Note on the v2 TUI module shape:** v2 requires `{ id, setup }`. Plugins exporting only v1's
-`{ id, tui }` are rejected by the loader. This package's TUI module exports both keys, so it satisfies
-v1 and v2 from one file.
-
-v2 ships a plugin manager dialog — open the command palette (`ctrl+p`) and run **Open plugin manager dialog** (`plugins.list`) to see which TUI plugins loaded, and to enable/disable them with `space`. Runtime enable/disable state is persisted and overrides config at startup, so check there first if the meter does not appear.
-
-If you intentionally want the old toast UI on an older v1 surface, add the package to normal OpenCode plugin config too and set `toastFallback: true` or `TPS_METER_TOAST_FALLBACK=true`. This option does nothing on v2.
+Open a session and generate a response with a supported model. The meter appears in the terminal prompt footer once it has enough timing data for a rate. On v2, the plugin manager or `GET /api/plugin` can verify that the server and TUI parts are registered.
 
 ### Package Exports
 
@@ -163,13 +120,13 @@ These need APIs that do not exist on v1, so they are inert on `opencode`.
 
 | Feature | What you get | v2 API |
 |---|---|---|
-| Calibrated live rate | The streaming estimate is corrected against provider token counts, learned per model | `session.step.started` (model/agent) + `session.step.ended` (tokens) |
+| Model-aware live rate | Uses the step's model to choose a local encoding | `session.step.started` (model/agent) + `session.step.ended` (tokens) |
 | Tool-call output counted | Arguments the model writes for a tool call (a file write, an edit) count as output, so a step that only calls a tool still has a real reading | `session.tool.input.delta` / `.ended` |
 | Tool time | Time the turn spent running tools, shown separately in the detailed footer; it is never inside a step's rate window | `session.tool.called` / `.success` / `.failed` |
 | Time to first token | Measured from turn start on the host clock; shown in the detailed footer and the dashboard, and in the compact footer with `showTtft` | `session.execution.started` + event `created` |
 | Hidden overhead | Tokens spent on auto-title and compaction that no step reports | `session.usage.updated` residual |
 | Per-subagent breakdown | Live footer aggregate — `TPS Σ 318 \| main 63 \| explore 91 \| …` — while subagents generate, on **both** hosts (v1 via `session.created`/`.updated` parentID + `api.state.session`; v2 via `ctx.data.session.root` / `.family`). Σ sums every session streaming tokens right now — a root waiting on its subagents drops out on its own, and counts again once it resumes. Children keep their spawn position (no column swapping), stay visible through long tool calls while the host reports them running, and drop off ~4s after they finish. The v2-only sidebar adds the full family breakdown panel | `api.state.session` (v1) / `ctx.data.session` (v2) |
-| Durable ledger + dashboard | Per-model mean/best throughput and TTFT, plus the token calibration, persisted and shared across windows; the dashboard closes with `escape` or `q` | `ctx.storage.store`, `ctx.ui.router` |
+| Durable ledger + dashboard | Per-model mean/best throughput and TTFT, persisted and shared across windows; the dashboard closes with `escape` or `q` | `ctx.storage.store`, `ctx.ui.router` |
 | Wire-level TTFB | Provider dispatch to response headers, below the streaming pipeline | `ctx.session.hook("http.request"/"http.response")` |
 
 Every one of these is feature-detected. A host that exposes none of the optional APIs still gets
@@ -237,9 +194,6 @@ TPS_METER_SHOW_ELAPSED=false
 TPS_METER_SHOW_CACHE_HIT=true
 TPS_METER_SHOW_TTFT=false
 
-# Token counting heuristic
-TPS_METER_FALLBACK_HEURISTIC=chars_div_4  # chars_div_4 | chars_div_3 | words_div_0_75
-
 # Color coding (visual feedback based on TPS speed)
 TPS_METER_ENABLE_COLOR_CODING=false       # Enable color-coded TUI text
 TPS_METER_SLOW_TPS_THRESHOLD=10           # Below this = red (slow)
@@ -265,7 +219,6 @@ Create `.opencode/tps-meter.json` in your project root:
   "showTtft": false,
   "format": "compact",
   "minVisibleTPS": 0,
-  "fallbackTokenHeuristic": "chars_div_4",
   "enableColorCoding": false,
   "slowTpsThreshold": 10,
   "fastTpsThreshold": 50
@@ -302,7 +255,7 @@ Footer: `92.4 TPS · avg 78.1 · 1,842 tok · 00:23`
 | `showTtft` | `boolean` | `false` | Show time to first token in the footer |
 | `format` | `string` | `"compact"` | Reserved: `compact`, `verbose` or `minimal` is accepted but does not change the display yet |
 | `minVisibleTPS` | `number` | `0` | Minimum TPS value to trigger display |
-| `fallbackTokenHeuristic` | `string` | `"chars_div_4"` | Token counting method |
+| `fallbackTokenHeuristic` | `string` | `"chars_div_4"` | Legacy field accepted for config compatibility. Tokenizer selection uses the active model. |
 | `enableColorCoding` | `boolean` | `false` | Enable TPS-based color coding |
 | `slowTpsThreshold` | `number` | `10` | TPS below this shows red (slow) |
 | `fastTpsThreshold` | `number` | `50` | TPS above this shows green (fast) |
@@ -423,17 +376,19 @@ Tracker, tokenizer, and UI helper modules are internal implementation details an
 
 ---
 
-## Token Counting Heuristics
+## Model coverage and reading labels
 
-| Method | Algorithm | Best For | Accuracy |
-|--------|-----------|----------|----------|
-| `chars_div_4` | `Math.ceil(chars / 4)` | General text | ~75% |
-| `words_div_0_75` | `Math.ceil(words / 0.75)` | English prose | ~80% |
-| `chars_div_3` | `Math.ceil(chars / 3)` | Code | ~70% |
+The meter uses the provider and model ID from each assistant step to select an encoding from [oc-tokenizer 1.0.7](https://github.com/sekedus/oc-tokenizer/tree/697b0e9). It runs locally on the output OpenCode delivers.
 
-**Note:** This plugin uses fast heuristic token counting. It does not include gpt-tokenizer or similar heavy tokenization libraries to keep the bundle size small and avoid bundling issues.
+| Reading | When it appears |
+|---|---|
+| `TPS` | The model has a known encoding. Selected OpenAI families use `o200k_base` or `cl100k_base`, including recognized IDs on routes such as OpenCode, GitHub Copilot, OpenRouter, and the OpenAI API. [OpenAI's encoding map](https://github.com/openai/tiktoken/blob/main/tiktoken/model.py) |
+| `approx. tokenizer` or `~` | The active model has a proxy mapping in oc-tokenizer's registry. Version 1.0.7 has 26 OpenCode model entries, including Big Pickle, DeepSeek V4 Flash Free, and Nemotron 3 Ultra Free. The counts come from the proxy vocabulary. |
+| `TPS unavailable (no model tokenizer)` | Neither a known encoding nor a registry proxy matches. Examples include unlisted Claude and Gemini models and GPT-OSS, which requires an encoding oc-tokenizer does not ship. |
+| `provider usage / step time` | A settled step has provider usage and step timing but no local count. This is a whole-step average. |
+| `tok reported` | The total uses provider-reported output plus reasoning usage. This total can include hidden reasoning. |
 
----
+The old `fallbackTokenHeuristic` and `TPS_METER_FALLBACK_HEURISTIC` settings are accepted and ignored. Saved heuristic calibration factors and oc-tokenizer's chat-overhead multipliers have no effect on the meter. Historical throughput ledger entries remain available in the dashboard.
 
 ## How It Works
 
@@ -443,7 +398,7 @@ The plugin subscribes to four OpenCode event types:
 
 1. **`message.part.delta`** — Processes live text deltas when OpenCode emits incremental streaming updates
    - Updates live TPS while preserving text cache state for later full-part updates
-   - Zero-token text deltas, such as whitespace under word-based heuristics, are cached so later full updates do not re-count already streamed text
+   - A matching full-part update adds no tokens after the same content has streamed
 
 2. **`message.part.updated`** — Processes full text/reasoning part updates
    - **Role Filtering**: Only tracks parts belonging to messages with `role: "assistant"`
@@ -480,13 +435,13 @@ v2 removed the entire `message.*` event family and replaced it with granular ses
 
 On top of these, the v2 entries listen to `session.step.started` / `.failed`, `session.tool.*`
 (calls and their arguments) and `session.execution.*`, for model attribution, tool time, time to
-first token and calibration.
+first token, and provider usage accounting.
 
 Consequences worth knowing:
 
 - **No role filtering is needed.** `session.text.delta` and `session.reasoning.delta` are assistant output by construction, so v1's message-role cache, part-type filtering, and part-text extraction have no v2 equivalent — user prompts can no longer leak into the count.
-- **Final totals are exact, not heuristic.** `session.step.ended` carries provider-reported `tokens.output` and `tokens.reasoning`, which the meter prefers over its own character-based estimate. The heuristic still drives the live rolling rate, since deltas arrive before any usage report.
-- **The settled average describes what streamed.** It is the streamed tokens divided by the time they streamed over, corrected by the provider's count when the two agree within 2x. Reasoning the provider reports but the host never streamed is left out of that comparison, so hidden reasoning cannot inflate the rate.
+- **Live counts use accumulated content.** Each text, reasoning, and tool argument stream has its own counter. The counter preserves an unresolved suffix so potential merges across chunks are counted correctly. It discards prefixes at stable tokenizer boundaries and loads each encoding once on demand. A long stretch without a stable boundary stays in the suffix until a safe split is found.
+- **Final totals can include hidden output.** Provider-reported output and reasoning update the final total. The average keeps the locally counted tokens and their observed timing when a stream rate is available.
 
 `session.step.ended` reports the same finish reasons as v1 (`stop`, `length`, `tool-calls`, `content-filter`, `error`, `unknown`), so tool-call and error handling behave identically across both hosts: a `tool-calls` finish freezes the reading on screen instead of clearing it, and `unknown` discards it.
 
@@ -501,9 +456,7 @@ Tool results, snapshots, patches and file contents are ignored: they are not tok
 
 ### How the Rate Is Measured
 
-Hosts batch output before publishing it (v2 flushes every ~100ms), so each chunk's tokens were
-generated over the interval since the previous chunk, not at the instant it arrived. The tracker
-rates every chunk over that interval:
+The rolling and average rates describe **output observed by OpenCode**. Provider buffering, host batching, network delays, reasoning summaries, and hidden reasoning all affect what the plugin sees. OpenCode v2 typically buffers deltas for about 100 ms. The meter distributes a token-count change across the interval between arrivals. Actual server-side inference throughput requires timing from the inference server.
 
 - **The opening chunk counts toward the total but never toward a rate.** It was generated over an
   interval the meter never saw (time to first token included). Dividing it by the few milliseconds
@@ -518,10 +471,7 @@ rates every chunk over that interval:
 - **A step too short to time** (a single chunk, such as a tool call delivered whole) settles at
   its tokens over the step's whole duration, from when the step began. That includes time to
   first token, so it reads low rather than high.
-- **Calibration is weighted by size and saved per model.** Each step's provider count corrects
-  the heuristic in proportion to how many tokens it covered, so a short tool call (whose count
-  includes call framing) barely moves it. When reasoning streamed but the provider reports
-  none, the step is left out, since its count cannot be compared.
+Run `bun test` for fixture counts, split and interleaved streams, and a 60,000-chunk reasoning test that checks tokenization work and retained suffix size. Run `bun run bench` for throughput and heap measurements.
 
 ---
 
@@ -567,8 +517,8 @@ bun run build
 ### Plugin Not Displaying
 
 - ✅ Verify `TPS_METER_ENABLED` is not set to `false`
-- ✅ **v1:** for persistent TUI display, install with `opencode plug install opencode-tps-meter@latest` or add the package to OpenCode's TUI config (`~/.config/opencode/tui.json` or `tui.jsonc`)
-- ✅ **v2:** use the `"plugins"` key, not `"plugin"` — and note `tui.json`/`tui.jsonc` are no longer read at all, having been replaced by a single global `cli.json`
+- **v1:** Check the local build path under `plugin` in `tui.json(c)`.
+- **v2:** Check the local build path under `plugins` in `opencode.json(c)`.
 - ✅ **v2:** open the plugin manager (`ctrl+p` → **Open plugin manager dialog**) and check the meter is enabled; a failed load is logged to `~/.local/share/opencode/log/opencode.log` as `failed to load plugin`
 - ✅ **v2:** confirm the host supplies `@opentui/solid` and `solid-js`; a nested copy inside the plugin gives the meter its own reactive graph, so it renders once and then freezes
 - ✅ Verify your installed package exposes `opencode-tps-meter/tui` for TUI plugin loading
@@ -583,16 +533,11 @@ Readings like `TPS: 13590.0`, or a five-digit average on a subagent, came from d
 first batch of output by the few milliseconds before the first update. Since v0.4.1 every chunk
 is rated over the interval it was generated in, the opening chunk never counts toward a rate,
 and nothing is shown until a rate is measurable. Only assistant output is counted; user prompts
-and file parts are excluded. If you still see implausible figures, update to the latest version.
+and file parts are excluded. The measured rate can still vary when providers buffer their output.
 
-### Incorrect Token Counts
+### Different local and provider counts
 
-- For general text: Use `fallbackTokenHeuristic: 'chars_div_4'` (default)
-- For prose: Use `fallbackTokenHeuristic: 'words_div_0_75'`
-- For code: Use `fallbackTokenHeuristic: 'chars_div_3'`
-- Remember: Tool outputs, patches, snapshots, and file parts are always excluded from counting
-- This plugin uses fast heuristics, not exact tokenizers like gpt-tokenizer
-- On v2 the live estimate is calibrated against provider counts per model, and final totals are provider-reported
+Compare the meter's source labels before comparing counts. A proxy vocabulary, tool framing, or hidden reasoning can change the total. The live rate uses the text received by OpenCode.
 
 ### High CPU Usage
 

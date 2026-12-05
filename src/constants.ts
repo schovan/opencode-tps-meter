@@ -32,16 +32,6 @@ export const MAX_BUFFER_SIZE = 256;
  */
 export const MIN_RATE_SPAN_MS = 50;
 
-/**
- * Accepted range for provider tokens / streamed tokens on one step.
- *
- * Inside it, the provider's exact count corrects the heuristic's estimate of the step's
- * rate. Outside it the two are not counting the same output (hidden reasoning, content the
- * host never streamed), so scaling by the ratio would invent throughput.
- */
-export const MIN_PROVIDER_RATIO = 0.5;
-export const MAX_PROVIDER_RATIO = 2;
-
 // =============================================================================
 // UI Display Constants
 // =============================================================================

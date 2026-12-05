@@ -1,10 +1,8 @@
 /**
  * Token throughput tracking, shared by v1 and v2.
  *
- * Every recorded chunk carries the interval it was GENERATED in, not just the moment it
- * arrived. Hosts batch output before publishing it (v2 flushes text every ~100ms), so a
- * chunk's tokens were produced between the previous chunk and this one. Dividing a chunk by
- * anything shorter is what produced readings like 10,000 TPS.
+ * Attribute each observed token-count change to the interval between delivered chunks.
+ * Hosts batch output before publishing it, so the rate uses these observed intervals.
  *
  * The opening chunk of a stream is the special case: it was generated over an interval the
  * meter never saw (from request start, through any prefill, to its arrival). It counts toward
@@ -19,31 +17,22 @@ import {
   MAX_BUFFER_SIZE,
   DEFAULT_ROLLING_WINDOW_MS,
   MIN_RATE_SPAN_MS,
-  MIN_PROVIDER_RATIO,
-  MAX_PROVIDER_RATIO,
 } from "./constants.js";
 
-/**
- * A settled step's average, corrected by the provider's exact token count.
- *
- * The streamed average divides heuristic tokens by the time they streamed over, so both
- * sides describe the same output. When the provider's count of that same output
- * (`providerVisible`: output, plus reasoning only if reasoning actually streamed) is close
- * to the heuristic's, it replaces the heuristic's estimate. When it is far off, the two are
- * not counting the same thing, and the streamed figure stands.
- */
-export function correctedAverage(
-  streamedAvg: number,
-  streamedTokens: number,
-  providerVisible: number
-): number {
-  if (!(streamedAvg > 0) || !(streamedTokens > 0) || !(providerVisible > 0)) {
-    return streamedAvg > 0 ? streamedAvg : 0;
-  }
-  const ratio = providerVisible / streamedTokens;
-  return ratio >= MIN_PROVIDER_RATIO && ratio <= MAX_PROVIDER_RATIO
-    ? streamedAvg * ratio
-    : streamedAvg;
+/** Provider usage is a final total. Throughput follows the locally observed stream. */
+export function settledTokenReading(
+  tracker: TPSTracker | undefined,
+  providerTokens: number,
+  stepDurationMs: number
+) {
+  const localTokens = tracker?.getTotalTokens() ?? 0;
+  const totalTokens = providerTokens > 0 ? providerTokens : localTokens;
+  const streaming = tracker?.isRateReady() === true ? tracker : undefined;
+  const elapsedMs = streaming?.getElapsedMs() ?? stepDurationMs;
+  const providerStepRate = !streaming && localTokens === 0 && providerTokens > 0 && elapsedMs > 0;
+  const avgTps = streaming?.getAverageTPS() ??
+    (elapsedMs > 0 ? (localTokens || providerTokens) / (elapsedMs / 1000) : 0);
+  return { totalTokens, avgTps, elapsedMs, providerStepRate, providerReported: providerTokens > 0 };
 }
 
 export function createTracker(options: TPSTrackerOptions = {}): TPSTracker {
@@ -104,12 +93,12 @@ export function createTracker(options: TPSTrackerOptions = {}): TPSTracker {
       const overlap = Math.min(entry.at, now) - Math.max(entry.from, start);
       tokens += length > 0 ? (entry.count * overlap) / length : entry.count;
     }
-    return tokens / (spanMs / 1000);
+    return Math.max(0, tokens) / (spanMs / 1000);
   }
 
   return {
     recordTokens(count: number, timestamp?: number): void {
-      if (!(count > 0)) {
+      if (!Number.isFinite(count)) {
         return;
       }
       // Never let a late-stamped event run the clock backwards.
@@ -118,7 +107,7 @@ export function createTracker(options: TPSTrackerOptions = {}): TPSTracker {
 
       // Opening chunk, or one delivered in the same instant (v1 stamps a whole batch with one
       // local time): generated over an interval we never saw. Total only.
-      if (lastAt === null || (ratedTokens === 0 && at === lastAt)) {
+      if (lastAt === null || at === origin) {
         origin = at;
         lastAt = at;
         return;
@@ -143,7 +132,7 @@ export function createTracker(options: TPSTrackerOptions = {}): TPSTracker {
         return 0;
       }
       const spanMs = lastAt - origin;
-      return spanMs >= MIN_RATE_SPAN_MS ? ratedTokens / (spanMs / 1000) : 0;
+      return spanMs >= MIN_RATE_SPAN_MS ? Math.max(0, ratedTokens) / (spanMs / 1000) : 0;
     },
 
     isRateReady(): boolean {

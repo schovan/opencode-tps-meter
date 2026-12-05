@@ -1,3 +1,4 @@
+import { startModelStep } from "./modelStep.js";
 import { createMeter } from "../src/v2/meter.js";
 import { loadConfigSync } from "../src/config.js";
 
@@ -22,6 +23,7 @@ async function measure(label: string, intervalMs?: number) {
   });
 
   const base = Date.now();
+  startModelStep(meter, "s", "m", base);
   for (let i = 0; i < 120; i++) {
     if (pending === null) pending = performance.now();
     meter.handleEvent({

@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, setSystemTime } from "bun:test";
 
-import { createMeter, type V2Snapshot } from "../v2/meter.js";
+import { createMeter as createRealMeter, type V2Snapshot } from "../v2/meter.js";
 import { loadConfigSync } from "../config.js";
 import type { V2UnknownEvent } from "../v2/types.js";
+import { modelStep, withModelSteps } from "./modelFixtures.js";
+
+function createMeter(...args: Parameters<typeof createRealMeter>) {
+  const meter = createRealMeter(...args);
+  return { ...meter, handleEvent: withModelSteps(meter.handleEvent) };
+}
 
 const stableEnv = {
   TPS_METER_ENABLED: "true",
@@ -187,7 +193,7 @@ describe("v2 meter", () => {
   it("counts reasoning deltas alongside text deltas", async () => {
     const { meter, snapshot } = createHarness();
 
-    stream(meter, "ses_1", "abcdefgh");
+    stream(meter, "ses_1", " one two");
     await delay(40);
     const afterText = snapshot("ses_1")?.totalTokens ?? 0;
 
@@ -202,22 +208,22 @@ describe("v2 meter", () => {
   it("counts cumulative stream text rather than rounding each chunk", async () => {
     const { meter, snapshot } = createHarness();
 
-    // Twelve 1-char deltas: per-chunk chars/4 would round each up, cumulative gives 3.
+    // The twelve characters combine into one token.
     const base = Date.now() - 300;
     [..."abcdefghijkl"].forEach((char, i) => {
       meter.handleEvent({ ...textDelta("ses_1", char), created: base + i * 20 });
     });
     await delay(40);
 
-    expect(snapshot("ses_1")?.totalTokens).toBe(3);
+    expect(snapshot("ses_1")?.totalTokens).toBe(1);
 
     meter.dispose();
   });
 
-  it("prefers provider-reported tokens over the streamed heuristic at step end", async () => {
+  it("prefers provider-reported usage for final totals at step end", async () => {
     const { meter, snapshot } = createHarness();
 
-    stream(meter, "ses_1", "short");
+    stream(meter, "ses_1", " one two");
     await delay(40);
 
     meter.handleEvent(stepEnded("ses_1", "stop", { output: 500, reasoning: 100 }));
@@ -238,7 +244,7 @@ describe("v2 meter", () => {
 
     meter.handleEvent(stepEnded("ses_1", "stop"));
 
-    expect(snapshot("ses_1")?.totalTokens).toBe(3);
+    expect(snapshot("ses_1")?.totalTokens).toBe(1);
 
     meter.dispose();
   });
@@ -304,11 +310,11 @@ describe("v2 meter", () => {
   it("keeps sessions isolated", async () => {
     const { meter, snapshot } = createHarness();
 
-    stream(meter, "ses_1", "abcdefghijkl", "msg_a");
-    stream(meter, "ses_2", "abcdefghijklmnopqrstuvwx", "msg_b");
+    stream(meter, "ses_1", " one two", "msg_a");
+    stream(meter, "ses_2", " one two three four five six", "msg_b");
     await delay(40);
 
-    expect(snapshot("ses_1")?.totalTokens).toBe(3);
+    expect(snapshot("ses_1")?.totalTokens).toBe(2);
     expect(snapshot("ses_2")?.totalTokens).toBe(6);
 
     meter.handleEvent(stepEnded("ses_1", "unknown", undefined, "msg_a"));
@@ -322,7 +328,7 @@ describe("v2 meter", () => {
   it("never substitutes cumulative session usage for a single step's total", async () => {
     const { meter, snapshot } = createHarness();
 
-    stream(meter, "ses_1", "abcdefgh"); // 8 chars -> 2 heuristic tokens
+    stream(meter, "ses_1", " one two"); // two model tokens
     await delay(40);
 
     // session.usage.updated is a CUMULATIVE SESSION total published from the accumulated
@@ -349,7 +355,7 @@ describe("v2 meter", () => {
   it("derives hidden overhead as cumulative usage minus observed step deltas", async () => {
     const { meter, snapshot } = createHarness();
 
-    stream(meter, "ses_1", "abcdefgh");
+    stream(meter, "ses_1", " one two");
     await delay(40);
 
     // Step reports 100 real output tokens...
@@ -517,7 +523,7 @@ describe("v2 meter", () => {
     } as unknown as V2UnknownEvent);
 
     expect(typeof snapshot("ses_1")?.totalTokens).toBe("number");
-    expect(snapshot("ses_1")?.totalTokens).toBe(3);
+    expect(snapshot("ses_1")?.totalTokens).toBe(1);
     meter.dispose();
   });
 
@@ -540,7 +546,7 @@ describe("v2 meter", () => {
       },
     } as unknown as V2UnknownEvent);
 
-    expect(snapshot("ses_1")?.totalTokens).toBe(3);
+    expect(snapshot("ses_1")?.totalTokens).toBe(1);
     meter.dispose();
   });
 
@@ -754,10 +760,12 @@ describe("v2 plugin entries", () => {
       "session.execution.succeeded",
       "session.idle",
       "session.reasoning.delta",
+      "session.reasoning.ended",
       "session.step.ended",
       "session.step.failed",
       "session.step.started",
       "session.text.delta",
+      "session.text.ended",
       "session.tool.called",
       "session.tool.failed",
       "session.tool.input.delta",
@@ -777,10 +785,12 @@ describe("v2 plugin entries", () => {
       "session.execution.succeeded",
       "session.idle",
       "session.reasoning.delta",
+      "session.reasoning.ended",
       "session.step.ended",
       "session.step.failed",
       "session.step.started",
       "session.text.delta",
+      "session.text.ended",
       "session.tool.called",
       "session.tool.failed",
       "session.tool.input.delta",
@@ -821,6 +831,7 @@ describe("v2 plugin entries", () => {
     // Two flushes 100ms apart, as the host sends them: one chunk alone has no rate.
     const now = Date.now();
     const events: V2UnknownEvent[] = [
+      modelStep("ses_srv", "msg_1", now - 100),
       { ...textDelta("ses_srv", "streaming through "), created: now - 100 },
       { ...textDelta("ses_srv", "the server plugin"), created: now },
     ];
@@ -863,7 +874,7 @@ describe("v2 plugin entries", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Tier 2: attribution, turn decomposition, tokenizer calibration
+// Tier 2: attribution and turn timing
 // ---------------------------------------------------------------------------
 
 function at(base: number, offset: number): number {
@@ -1031,7 +1042,6 @@ describe("v2 theme normalization", () => {
       toolMs: 0,
       generationTps: 20,
       modelKey: "default",
-      calibrationSamples: 0,
       interrupted: false,
     };
 
@@ -1091,7 +1101,6 @@ describe("v2 theme normalization", () => {
       toolMs: 0,
       generationTps: 20,
       modelKey: "default",
-      calibrationSamples: 0,
       interrupted: false,
     };
 
@@ -1120,7 +1129,7 @@ describe("v2 theme normalization", () => {
       },
     });
 
-    const onTextDelta = handlers.get("session.text.delta");
+    const onTextDelta = withModelSteps((event) => handlers.get(event.type)?.(event));
     expect(onTextDelta).toBeDefined();
 
     stream({ handleEvent: onTextDelta! }, "ses-flat", "hello there, streaming tokens at a decent clip");
@@ -1160,7 +1169,7 @@ describe("v2 theme normalization", () => {
     });
 
     stream(
-      { handleEvent: handlers.get("session.text.delta")! },
+      { handleEvent: withModelSteps((event) => handlers.get(event.type)?.(event)) },
       "ses-fg",
       "hello there, streaming tokens at a decent clip"
     );
@@ -1259,73 +1268,6 @@ describe("v2 metrics", () => {
 
     expect(snap("s")?.modelKey).toBe("tokenrouter/qwen3.8-max#max");
     expect(snap("s")?.agent).toBe("build");
-    meter.dispose();
-  });
-
-  it("calibrates the live estimate against provider ground truth", () => {
-    const { meter, snap } = harness();
-    const base = Date.now();
-    const model = { id: "m", providerID: "p" };
-    const forty = "0123456789012345678901234567890123456789"; // 40 chars -> 10 heuristic
-
-    // Step 1 establishes the factor: 20 real tokens for 10 heuristic => 2.0
-    meter.handleEvent(
-      evt("session.step.started", at(base, 0), { sessionID: "s", assistantMessageID: "m1", model })
-    );
-    meter.handleEvent(textAt("s", forty, at(base, 10), "m1"));
-    expect(snap("s")?.calibrationSamples ?? 0).toBe(0); // not yet calibrated
-    meter.handleEvent(
-      evt("session.step.ended", at(base, 100), {
-        sessionID: "s",
-        assistantMessageID: "m1",
-        finish: "stop",
-        cost: 0,
-        tokens: { input: 0, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
-      })
-    );
-
-    // Step 2 streams the same text and should now count ~2x.
-    meter.handleEvent(
-      evt("session.step.started", at(base, 200), { sessionID: "s", assistantMessageID: "m2", model })
-    );
-    meter.handleEvent(textAt("s", forty, at(base, 210), "m2"));
-    meter.handleEvent(textAt("s", forty, at(base, 260), "m2"));
-
-    const s = snap("s");
-    expect(s?.calibrationSamples).toBe(1);
-    expect(s?.totalTokens).toBe(40); // 20 heuristic * factor 2
-    meter.dispose();
-  });
-
-  it("ignores calibration samples outside the trusted band", () => {
-    const { meter, snap } = harness();
-    const base = Date.now();
-    const model = { id: "m", providerID: "p" };
-    const forty = "0123456789012345678901234567890123456789";
-
-    meter.handleEvent(
-      evt("session.step.started", at(base, 0), { sessionID: "s", assistantMessageID: "m1", model })
-    );
-    meter.handleEvent(textAt("s", forty, at(base, 10), "m1"));
-    // 10 heuristic vs 5000 real => factor 500, far outside the band: reject, stay at 1.0
-    meter.handleEvent(
-      evt("session.step.ended", at(base, 100), {
-        sessionID: "s",
-        assistantMessageID: "m1",
-        finish: "stop",
-        cost: 0,
-        tokens: { input: 0, output: 5000, reasoning: 0, cache: { read: 0, write: 0 } },
-      })
-    );
-
-    meter.handleEvent(
-      evt("session.step.started", at(base, 200), { sessionID: "s", assistantMessageID: "m2", model })
-    );
-    meter.handleEvent(textAt("s", forty, at(base, 210), "m2"));
-    meter.handleEvent(textAt("s", forty, at(base, 260), "m2"));
-
-    expect(snap("s")?.calibrationSamples).toBe(0);
-    expect(snap("s")?.totalTokens).toBe(20); // uncalibrated
     meter.dispose();
   });
 
@@ -1551,7 +1493,7 @@ describe("v2 optional surfaces", () => {
     } as never);
 
     const base = Date.now();
-    const text = handlers.get("session.text.delta")!;
+    const text = withModelSteps((event) => handlers.get(event.type)?.(event));
     for (const id of ["root", "child"]) {
       text({ ...textDelta(id, "hello there, "), created: base - 100 });
       text({ ...textDelta(id, "streaming tokens"), created: base });
@@ -1696,7 +1638,7 @@ describe("v2 optional surfaces", () => {
     } as never);
 
     const base = Date.now();
-    const text = handlers.get("session.text.delta")!;
+    const text = withModelSteps((event) => handlers.get(event.type)?.(event));
     handlers.get("session.execution.started")!({
       type: "session.execution.started",
       created: base,
@@ -1966,74 +1908,6 @@ describe("v2 server wire timings", () => {
 // Incremental counting must be numerically identical to batch counting
 // ---------------------------------------------------------------------------
 
-describe("incremental token counting", () => {
-  it("matches the batch counter for every algorithm and chunking", async () => {
-    const { createTokenizer, createIncrementalCounter } = await import("../tokenCounter.js");
-
-    const corpora = [
-      "the quick brown fox jumps over the lazy dog",
-      "  leading and trailing whitespace   ",
-      "no-spaces-at-all-just-one-long-token",
-      "multiple   consecutive    spaces\tand\ttabs\nand\nnewlines",
-      "a b c d e f g h i j k l m n o p",
-      "",
-      "x",
-      "trailing space ",
-      " leading space",
-    ];
-    const chunkSizes = [1, 2, 3, 5, 7, 100];
-
-    for (const algorithm of ["heuristic", "word", "code"] as const) {
-      const batch = createTokenizer(algorithm);
-      for (const text of corpora) {
-        for (const size of chunkSizes) {
-          const counter = createIncrementalCounter(algorithm);
-          let sum = 0;
-          for (let i = 0; i < text.length; i += size) {
-            sum += counter.add(text.slice(i, i + size));
-          }
-          expect({ algorithm, size, text, sum }).toEqual({
-            algorithm,
-            size,
-            text,
-            sum: batch.count(text),
-          });
-          expect(counter.total()).toBe(batch.count(text));
-        }
-      }
-    }
-  });
-
-  it("joins words split across chunk boundaries", async () => {
-    const { createIncrementalCounter, createTokenizer } = await import("../tokenCounter.js");
-    const counter = createIncrementalCounter("word");
-    // "fo" + "x" is ONE word, not two.
-    counter.add("fo");
-    counter.add("x");
-    counter.add(" bar");
-    expect(counter.total()).toBe(createTokenizer("word").count("fox bar"));
-  });
-
-  it("absorbs a long stream in linear time", async () => {
-    const { createIncrementalCounter } = await import("../tokenCounter.js");
-    const chunk = "the quick brown fox jumps over ";
-
-    const time = (deltas: number): number => {
-      const counter = createIncrementalCounter("word");
-      const t0 = performance.now();
-      for (let i = 0; i < deltas; i++) counter.add(chunk);
-      return performance.now() - t0;
-    };
-
-    time(2000); // warm up
-    const small = Math.max(time(2000), 0.5);
-    const large = Math.max(time(8000), 0.5);
-    // Quadratic would be ~16x for 4x the input; linear is ~4x. Allow generous headroom
-    // for a noisy CI machine while still failing loudly on a return to O(n^2).
-    expect(large / small).toBeLessThan(10);
-  });
-});
-
 describe("tracker rates", () => {
   it("rates a chunk over the interval since the previous one, not its arrival instant", async () => {
     const { createTracker } = await import("../tracker.js");
@@ -2082,16 +1956,6 @@ describe("tracker rates", () => {
     expect(t.getInstantTPS(base + 1200)).toBe(0);
   });
 
-  it("corrects a step average with the provider count only when the two agree", async () => {
-    const { correctedAverage } = await import("../tracker.js");
-
-    // The heuristic counted 100 tokens; the provider says 120 of the same output.
-    expect(correctedAverage(50, 100, 120)).toBeCloseTo(60, 6);
-    // 10x more than streamed: hidden output, so the streamed figure stands.
-    expect(correctedAverage(50, 100, 1000)).toBe(50);
-    expect(correctedAverage(50, 100, 0)).toBe(50);
-    expect(correctedAverage(0, 100, 120)).toBe(0);
-  });
 });
 
 describe("publish latency", () => {
@@ -2295,8 +2159,7 @@ describe("build invariants", () => {
   it("ships only dist and docs", async () => {
     const pkg = await import("../../package.json");
     expect(pkg.default.files).toEqual(["dist", "README.md", "LICENSE"]);
-    // Runtime deps would be bundled into the host; the renderer must come from the host.
-    expect(pkg.default.dependencies).toBeUndefined();
+    expect(pkg.default.dependencies).toEqual({ "oc-tokenizer": "1.0.7" });
   });
 
   it("resolves ./server and ./tui to modules valid on both plugin loaders", async () => {
@@ -2384,7 +2247,7 @@ describe("v2 accurate rates", () => {
     originalEnv.clear();
   });
 
-  const chars = (tokens: number) => "abcd".repeat(tokens);
+  const chars = (tokens: number) => " test".repeat(tokens);
 
   /** An opening chunk at `start`, then `count` chunks of `perChunk` tokens every 100ms. */
   function streamSteadily(
@@ -2431,8 +2294,8 @@ describe("v2 accurate rates", () => {
 
     const s = meter.getSnapshots().get("s");
     expect(s?.totalTokens).toBe(875);
-    // No interval was seen, so the honest figure is the whole step: 875 tokens in 2.5s.
-    expect(s?.avgTps).toBeCloseTo(350, 6);
+    // No interval was seen, so the 850 local tokens use the whole step duration.
+    expect(s?.avgTps).toBeCloseTo(340, 6);
     meter.dispose();
   });
 
@@ -2485,15 +2348,15 @@ describe("v2 accurate rates", () => {
     meter.dispose();
   });
 
-  it("corrects the streamed rate with the provider count when the two agree", () => {
+  it("keeps the streamed rate even when the provider usage is close", () => {
     const meter = createMeter(loadConfigSync());
     const base = Date.now() - 3000;
 
-    // 210 heuristic tokens streamed; the provider counted 240 of the same output.
+    // The local stream had 210 tokens and the provider reported 240.
     streamSteadily(meter, base, 20, 10);
     meter.handleEvent(stepEnded("s", "stop", { output: 240, reasoning: 0 }));
 
-    expect(meter.getSnapshots().get("s")?.avgTps).toBeCloseTo(100 * (240 / 210), 6);
+    expect(meter.getSnapshots().get("s")?.avgTps).toBeCloseTo(100, 6);
     meter.dispose();
   });
 
@@ -2507,7 +2370,7 @@ describe("v2 accurate rates", () => {
     meter.handleEvent(stepEnded("s", "stop", { output: 150, reasoning: 150 }));
 
     const s = meter.getSnapshots().get("s");
-    expect(s?.avgTps).toBeCloseTo(100 * (150 / 210), 6);
+    expect(s?.avgTps).toBeCloseTo(100, 6);
     expect(s?.totalTokens).toBe(300);
     meter.dispose();
   });
@@ -2532,7 +2395,7 @@ describe("v2 accurate rates", () => {
   });
 
   it("feeds every settled step to the ledger, with time to first token once per turn", () => {
-    const steps: Array<{ tokens: number; generationMs: number; ttftMs: number }> = [];
+    const steps: Array<{ rateTokens: number; generationMs: number; ttftMs: number }> = [];
     const meter = createMeter(loadConfigSync(), { onStepSettled: (m) => steps.push(m) });
     const base = Date.now() - 5000;
 
@@ -2547,13 +2410,13 @@ describe("v2 accurate rates", () => {
     expect(steps[1]?.ttftMs).toBe(0);
     for (const step of steps) {
       // The ledger's time is the one implied by the displayed rate, so its means match it.
-      expect(step.tokens / (step.generationMs / 1000)).toBeCloseTo(100 * (110 / 110), 6);
+      expect(step.rateTokens / (step.generationMs / 1000)).toBeCloseTo(100, 6);
     }
     meter.dispose();
   });
 });
 
-describe("v2 stalls and calibration", () => {
+describe("v2 stalls", () => {
   beforeEach(() => {
     for (const key of Object.keys(stableEnv) as Array<keyof typeof stableEnv>) {
       originalEnv.set(key, process.env[key]);
@@ -2570,8 +2433,7 @@ describe("v2 stalls and calibration", () => {
     originalEnv.clear();
   });
 
-  const chars = (tokens: number) => "abcd".repeat(tokens);
-  const model = { providerID: "p", id: "m" };
+  const chars = (tokens: number) => " test".repeat(tokens);
 
   it("lets a stalled stream's live rate fall instead of freezing at its last value", async () => {
     const meter = createMeter(loadConfigSync({ rollingWindowMs: 600 }));
@@ -2595,94 +2457,4 @@ describe("v2 stalls and calibration", () => {
     meter.dispose();
   });
 
-  it("starts a session calibrated from the factor an earlier session saved", () => {
-    const meter = createMeter(loadConfigSync(), {
-      initialCalibration: { "p/m": { factor: 2, samples: 5 } },
-    });
-    const base = Date.now() - 1000;
-    meter.handleEvent(evt("session.step.started", at(base, 0), { sessionID: "s", assistantMessageID: "msg_1", model }));
-    meter.handleEvent(textAt("s", chars(10), at(base, 100)));
-    meter.handleEvent(textAt("s", chars(10), at(base, 200)));
-
-    // 20 heuristic tokens, scaled by the saved factor from the very first chunk.
-    expect(meter.getSnapshots().get("s")?.totalTokens).toBe(40);
-    meter.dispose();
-  });
-
-  it("ignores a saved factor outside the trusted band", () => {
-    const meter = createMeter(loadConfigSync(), {
-      initialCalibration: { "p/m": { factor: 10, samples: 5 } },
-    });
-    const base = Date.now() - 1000;
-    meter.handleEvent(evt("session.step.started", at(base, 0), { sessionID: "s", assistantMessageID: "msg_1", model }));
-    meter.handleEvent(textAt("s", chars(10), at(base, 100)));
-    meter.handleEvent(textAt("s", chars(10), at(base, 200)));
-
-    expect(meter.getSnapshots().get("s")?.totalTokens).toBe(20);
-    meter.dispose();
-  });
-
-  it("reports each accepted calibration sample so it can be persisted", () => {
-    const saved: Array<[string, { factor: number; samples: number }]> = [];
-    const meter = createMeter(loadConfigSync(), {
-      onCalibrated: (key, calibration) => saved.push([key, calibration]),
-    });
-    const base = Date.now() - 1000;
-    meter.handleEvent(evt("session.step.started", at(base, 0), { sessionID: "s", assistantMessageID: "msg_1", model }));
-    meter.handleEvent(textAt("s", chars(10), at(base, 100)));
-    meter.handleEvent(textAt("s", chars(10), at(base, 200)));
-    meter.handleEvent(stepEnded("s", "stop", { output: 30, reasoning: 0 }));
-
-    expect(saved).toEqual([["p/m", { factor: 1.5, samples: 1, weight: 20 }]]);
-    meter.dispose();
-  });
-
-  it("weights calibration by size, so a tiny step barely moves it", () => {
-    const saved: Array<{ factor: number }> = [];
-    const meter = createMeter(loadConfigSync(), { onCalibrated: (_key, c) => saved.push(c) });
-    const base = Date.now() - 5000;
-    const step = (offset: number, rawTokens: number, provider: number) => {
-      meter.handleEvent(evt("session.step.started", at(base, offset), { sessionID: "s", assistantMessageID: "msg_1", model }));
-      meter.handleEvent(textAt("s", chars(rawTokens / 2), at(base, offset + 100)));
-      meter.handleEvent(textAt("s", chars(rawTokens / 2), at(base, offset + 200)));
-      meter.handleEvent({ ...stepEnded("s", "stop", { output: provider, reasoning: 0 }), created: at(base, offset + 300) });
-    };
-
-    step(0, 1000, 1000); // a long answer: the heuristic was exact
-    // A 20-token tool call whose provider count includes call framing: ratio 2. An unweighted
-    // average gave it the same say as the 1000-token answer.
-    step(1000, 20, 40);
-    expect(saved.at(-1)?.factor).toBeCloseTo(1040 / 1020, 6);
-    meter.dispose();
-  });
-
-  it("leaves a step out of correction and calibration when its reasoning count is unknown", () => {
-    const saved: unknown[] = [];
-    const meter = createMeter(loadConfigSync(), { onCalibrated: (_key, c) => saved.push(c) });
-    const base = Date.now() - 5000;
-    meter.handleEvent(evt("session.step.started", at(base, 0), { sessionID: "s", assistantMessageID: "msg_1", model }));
-    meter.handleEvent({ ...reasoningDelta("s", chars(100)), created: at(base, 100) });
-    meter.handleEvent({ ...reasoningDelta("s", chars(100)), created: at(base, 1100) });
-    // Live log: reasoning streamed, the provider reported reasoning 0 and an output below
-    // what streamed. Folded in or left out, the count is not comparable.
-    meter.handleEvent({ ...stepEnded("s", "stop", { output: 120, reasoning: 0 }), created: at(base, 1100) });
-
-    expect(meter.getSnapshots().get("s")?.avgTps).toBeCloseTo(100, 6);
-    expect(saved).toEqual([]);
-    meter.dispose();
-  });
-
-  it("keeps calibration in the ledger through a stats reset", async () => {
-    const { createLedger } = await import("../v2/ledger.js");
-    const ledger = createLedger();
-
-    ledger.record({ modelKey: "p/m", tokens: 100, generationMs: 1000, cost: 0, ttftMs: 0 });
-    ledger.recordCalibration("p/m", { factor: 1.2, samples: 3 });
-    expect(ledger.calibrations()).toEqual({ "p/m": { factor: 1.2, samples: 3 } });
-
-    // /tps reset clears throughput; calibration describes the tokenizer, not the speed.
-    ledger.clear();
-    expect(ledger.meanTps("p/m")).toBe(0);
-    expect(ledger.calibrations()).toEqual({ "p/m": { factor: 1.2, samples: 3 } });
-  });
 });

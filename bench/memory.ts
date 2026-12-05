@@ -1,3 +1,4 @@
+import { startModelStep } from "./modelStep.js";
 import { createMeter } from "../src/v2/meter.js";
 import { loadConfigSync } from "../src/config.js";
 
@@ -30,11 +31,15 @@ async function scenario(label: string, run: (m: ReturnType<typeof createMeter>) 
 
 process.env.TPS_METER_UPDATE_INTERVAL_MS = "8";
 const base = Date.now();
+const warmup = createMeter(loadConfigSync());
+startModelStep(warmup, "s", "m", base);
+warmup.dispose();
 
-// One very long response: 20k deltas ~= 880k characters.
-await scenario("single 880k-char response (20k deltas)", (m) => {
+// One very long response: 20k deltas ~= 900k characters.
+await scenario("single 900k-char response (20k deltas)", (m) => {
+  startModelStep(m, "s", "m", base);
   for (let i = 0; i < 20_000; i++) {
-    m.handleEvent({ id: `e${i}`, created: base + i * 2, type: "session.text.delta",
+    m.handleEvent({ id: `e${i}`, created: base + i * 2, type: "session.reasoning.delta",
       data: { sessionID: "s", assistantMessageID: "m", ordinal: 0, delta: chunk } } as never);
   }
 });
@@ -42,8 +47,9 @@ await scenario("single 880k-char response (20k deltas)", (m) => {
 // Many messages in one session, each properly settled.
 await scenario("500 settled steps in one session", (m) => {
   for (let msg = 0; msg < 500; msg++) {
+    startModelStep(m, "s", `m${msg}`, base + msg * 100);
     for (let i = 0; i < 20; i++) {
-      m.handleEvent({ id: `d${msg}-${i}`, created: base + msg * 100 + i, type: "session.text.delta",
+      m.handleEvent({ id: `d${msg}-${i}`, created: base + msg * 100 + i, type: "session.reasoning.delta",
         data: { sessionID: "s", assistantMessageID: `m${msg}`, ordinal: 0, delta: chunk } } as never);
     }
     m.handleEvent({ id: `x${msg}`, created: base + msg * 100 + 50, type: "session.step.ended",
@@ -55,8 +61,9 @@ await scenario("500 settled steps in one session", (m) => {
 // Many sessions that never terminate (crash / disconnect path).
 await scenario("2000 abandoned sessions (no terminal event)", (m) => {
   for (let s = 0; s < 2000; s++) {
+    startModelStep(m, `s${s}`, "m", base);
     for (let i = 0; i < 5; i++) {
-      m.handleEvent({ id: `a${s}-${i}`, created: base + i, type: "session.text.delta",
+      m.handleEvent({ id: `a${s}-${i}`, created: base + i, type: "session.reasoning.delta",
         data: { sessionID: `s${s}`, assistantMessageID: "m", ordinal: 0, delta: chunk } } as never);
     }
   }

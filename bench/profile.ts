@@ -1,6 +1,8 @@
+import { startModelStep } from "./modelStep.js";
 import { createMeter } from "../src/v2/meter.js";
 import { createTracker } from "../src/tracker.js";
-import { createIncrementalCounter } from "../src/tokenCounter.js";
+import { resolveModelTokenizer } from "../src/modelTokenizer.js";
+import { createStreamCounter } from "../src/streamCounter.js";
 import { loadConfigSync } from "../src/config.js";
 
 const N = 50_000;
@@ -15,8 +17,8 @@ function bench(label: string, fn: () => void, n = N) {
 }
 
 console.log("component costs:");
-const counter = createIncrementalCounter("heuristic");
-bench("incrementalCounter.add", () => { counter.add(chunk); });
+const counter = createStreamCounter(resolveModelTokenizer("openai", "gpt-5")!);
+bench("streamCounter.add", () => { counter.add(chunk); });
 
 const tracker = createTracker({ rollingWindowMs: 1000 });
 let ts = Date.now();
@@ -30,6 +32,7 @@ process.env.TPS_METER_UPDATE_INTERVAL_MS = "8";
 const meter = createMeter(loadConfigSync());
 let i = 0;
 const base = Date.now();
+startModelStep(meter, "s", "m", base);
 bench("handleEvent(text.delta)", () => {
   meter.handleEvent({
     id: `e${i}`, created: base + i * 2, type: "session.text.delta",
@@ -45,6 +48,7 @@ for (const sessions of [1, 5, 25]) {
   const m = createMeter(loadConfigSync());
   const b = Date.now();
   for (let s = 0; s < sessions; s++) {
+    startModelStep(m, `s${s}`, "m", b);
     for (let k = 0; k < 3; k++) {
       m.handleEvent({ id: `w${s}${k}`, created: b + k * 20, type: "session.text.delta",
         data: { sessionID: `s${s}`, assistantMessageID: "m", ordinal: 0, delta: chunk } } as never);

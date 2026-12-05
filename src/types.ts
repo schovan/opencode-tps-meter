@@ -1,3 +1,5 @@
+import type { TokenizerStatus } from "./modelTokenizer.js";
+
 /**
  * Type definitions for OpenCode TPS Meter Plugin
  *
@@ -49,7 +51,7 @@ export interface Config {
   /** Minimum TPS value to display (default: 0) */
   minVisibleTPS: number;
 
-  /** Fallback token counting heuristic when tokenizer unavailable (default: 'chars_div_4') */
+  /** @deprecated Accepted for existing configs. Tokenizer selection uses the active model. */
   fallbackTokenHeuristic: 'chars_div_4' | 'chars_div_3' | 'words_div_0_75';
 
   /** Enable TPS-based color coding for visual feedback (default: false) */
@@ -259,6 +261,8 @@ export interface MessageEvent {
       id: string;
       sessionID: string;
       role: "user" | "assistant" | "system";
+      providerID?: string;
+      modelID?: string;
       time?: { created: number; completed?: number };
       tokens?: {
         input: number;
@@ -305,7 +309,7 @@ export interface TokenCounter {
  *
  * @interface DisplayState
  */
-export interface DisplayState {
+export interface DisplayState extends DisplayTokenSource {
   /** Instantaneous TPS value */
   instantTps: number;
   /** Average TPS value */
@@ -340,6 +344,7 @@ export interface TokenCacheInfo {
  * Display data for an individual agent/subagent stream
  */
 export interface AgentDisplayState {
+  tokenizerStatus?: TokenizerStatus;
   /** Unique identifier (message ID or agent ID) */
   id: string;
   /** Label describing the agent/subagent */
@@ -421,6 +426,12 @@ export interface TPSTracker {
  *
  * @interface UIManager
  */
+export interface DisplayTokenSource {
+  tokenizerStatus?: TokenizerStatus;
+  providerStepRate?: boolean;
+  providerReported?: boolean;
+}
+
 export interface UIManager {
   /** Updates the display with current TPS statistics */
   updateDisplay(
@@ -429,14 +440,16 @@ export interface UIManager {
     totalTokens: number,
     elapsedMs: number,
     agents?: AgentDisplayState[],
-    cache?: TokenCacheInfo
+    cache?: TokenCacheInfo,
+    tokenizerStatus?: TokenizerStatus
   ): void;
   /** Displays final statistics immediately */
   showFinalStats(
     totalTokens: number,
     avgTps: number,
     elapsedMs: number,
-    cache?: TokenCacheInfo
+    cache?: TokenCacheInfo,
+    source?: DisplayTokenSource
   ): void;
   /** Clears the display and cleans up resources */
   clear(): void;

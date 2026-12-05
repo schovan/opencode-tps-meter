@@ -7,6 +7,7 @@
  */
 
 import type { Config } from "./types.js";
+import type { TokenizerStatus } from "./modelTokenizer.js";
 
 /** Minimum shape needed to render a meter reading, satisfied by v1 and v2 snapshots alike. */
 export interface MeterReading {
@@ -16,6 +17,9 @@ export interface MeterReading {
   elapsedMs: number;
   /** True while tokens are actively streaming. */
   active: boolean;
+  tokenizerStatus?: TokenizerStatus;
+  providerStepRate?: boolean;
+  providerReported?: boolean;
   /** Prompt tokens served from the cache (provider-reported). */
   cacheReadTokens?: number;
   /** Prompt tokens written to the cache (provider-reported). */
@@ -109,14 +113,18 @@ export function formatMeterText(reading: MeterReading, config: Config): string {
   const parts: string[] = [];
   const displayTps = reading.active ? reading.instantTps : reading.avgTps;
 
-  if (config.showInstant) {
-    parts.push(`${displayTps.toFixed(1)} TPS`);
+  const rateUnavailable = reading.tokenizerStatus === "unavailable" && !reading.providerStepRate;
+  if (rateUnavailable) {
+    parts.push("TPS unavailable (no model tokenizer)");
+  } else {
+    if (config.showInstant) parts.push(`${displayTps.toFixed(1)} TPS`);
+    if (config.showAverage) parts.push(`avg ${reading.avgTps.toFixed(1)}`);
+    if (reading.tokenizerStatus === "proxy" && !reading.providerStepRate) parts.push("approx. tokenizer");
+    if (reading.providerStepRate) parts.push("provider usage / step time");
   }
-  if (config.showAverage) {
-    parts.push(`avg ${reading.avgTps.toFixed(1)}`);
-  }
-  if (config.showTotalTokens) {
-    parts.push(`${formatNumber(reading.totalTokens)} tok`);
+  if (config.showTotalTokens && (!rateUnavailable || reading.providerReported)) {
+    const source = reading.providerReported ? " reported" : "";
+    parts.push(`${formatNumber(reading.totalTokens)} tok${source}`);
   }
   if (config.showElapsed) {
     parts.push(formatElapsedTime(reading.elapsedMs));

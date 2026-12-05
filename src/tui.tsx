@@ -1,8 +1,9 @@
 import type { TuiPlugin, TuiPluginApi, TuiPluginModule } from "@opencode-ai/plugin/tui";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { agentNameFromMessage } from "./agentName.js";
-import { correctedAverage, createTracker } from "./tracker.js";
-import { createTokenizer, createIncrementalCounter, type IncrementalCounter } from "./tokenCounter.js";
+import { createTracker, settledTokenReading } from "./tracker.js";
+import { resolveModelTokenizer, type ModelTokenizer, type TokenizerStatus } from "./modelTokenizer.js";
+import { countPartTokens, type PartCounter } from "./streamCounter.js";
 import { defaultConfig, loadConfigSync } from "./config.js";
 import {
   AGGREGATE_TICK_INTERVAL_MS,
@@ -39,7 +40,7 @@ interface SessionState {
    * A reasoning part produced tokens this step. When none did, provider-reported reasoning
    * was generated out of sight and must not be compared with what streamed.
    */
-  sawReasoning: boolean;
+  tokenizerStatus?: TokenizerStatus;
   /** Prompt cache accounting for the current turn, from the latest message.updated. */
   cacheReadTokens: number;
   cacheWriteTokens: number;
@@ -47,6 +48,9 @@ interface SessionState {
 }
 
 interface TuiSnapshot {
+  tokenizerStatus?: TokenizerStatus;
+  providerStepRate?: boolean;
+  providerReported?: boolean;
   sessionId: string;
   instantTps: number;
   avgTps: number;
@@ -223,13 +227,6 @@ const tui: TuiPlugin = async (api) => {
     return;
   }
 
-  const tokenizerAlgorithm =
-    config.fallbackTokenHeuristic === "words_div_0_75"
-      ? "word"
-      : config.fallbackTokenHeuristic === "chars_div_3"
-        ? "code"
-        : "heuristic";
-  const tokenizer = createTokenizer(tokenizerAlgorithm);
   const [snapshots, setSnapshots] = createSignal(new Map<string, TuiSnapshot>());
   const sessions = new Map<string, SessionState>();
   // Session-scoped, so it survives resetSession and the reading stays on screen across steps.
@@ -245,8 +242,9 @@ const tui: TuiPlugin = async (api) => {
   // Part-type keys hold accumulated TEXT (the full-part path diffs against it); the `:live`
   // key holds an incremental counter, since it was only ever read to compute a token
   // difference and re-counting the whole string per delta is O(total).
-  const partTextCache = new Map<string, Map<string, string | IncrementalCounter>>();
+  const partTextCache = new Map<string, Map<string, PartCounter>>();
   const messageRoles = new Map<string, Map<string, Role>>();
+  const messageModels = new Map<string, ModelTokenizer>();
   const publishTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Per session: fires when a live stream has gone quiet, to show its rate falling. */
   const stallTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -354,9 +352,9 @@ const tui: TuiPlugin = async (api) => {
     return status ? status.type !== "idle" : undefined;
   }
 
-  function getPartTextCache(sessionId: string): Map<string, string | IncrementalCounter> {
+  function getPartTextCache(sessionId: string): Map<string, PartCounter> {
     const cache =
-      partTextCache.get(sessionId) ?? new Map<string, string | IncrementalCounter>();
+      partTextCache.get(sessionId) ?? new Map<string, PartCounter>();
     partTextCache.set(sessionId, cache);
     return cache;
   }
@@ -371,7 +369,6 @@ const tui: TuiPlugin = async (api) => {
       firstTokenAt: null,
       lastTokenAt: null,
       lastPublishedAt: 0,
-      sawReasoning: false,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       inputTokens: 0,
@@ -464,7 +461,7 @@ const tui: TuiPlugin = async (api) => {
     // Nothing goes on screen until a rate is measurable: a figure computed over a few
     // milliseconds is noise, and it is exactly what produced five-digit readings.
     const totalTokens = state.tracker.getTotalTokens();
-    if (totalTokens === 0 || !state.tracker.isRateReady()) {
+    if (state.tokenizerStatus !== "unavailable" && !state.tracker.isRateReady()) {
       return;
     }
 
@@ -477,6 +474,7 @@ const tui: TuiPlugin = async (api) => {
       totalTokens,
       elapsedMs: state.tracker.getElapsedMs(),
       active,
+      tokenizerStatus: state.tokenizerStatus,
       cacheReadTokens: state.cacheReadTokens,
       cacheWriteTokens: state.cacheWriteTokens,
       inputTokens: state.inputTokens,
@@ -544,46 +542,12 @@ const tui: TuiPlugin = async (api) => {
     }
   }
 
-  /**
-   * The settled figures for a completed assistant message.
-   *
-   * The rate comes from what streamed, timed by when it streamed, corrected by the provider's
-   * count when the two agree (see correctedAverage). A message too short to time falls back
-   * to its whole duration, created to completed. Both are server timestamps, so the fallback
-   * never divides one clock by another; it includes time to first token, so it reads low
-   * rather than high.
-   */
-  function settledReading(
-    state: SessionState | undefined,
-    providerTokens: number,
-    providerVisible: number,
-    createdAt: number,
-    completedAt: number
-  ): { totalTokens: number; avgTps: number; elapsedMs: number } {
-    const streamed = state?.tracker.getTotalTokens() ?? 0;
-    const totalTokens = providerTokens > 0 ? providerTokens : streamed;
-    const streamedAvg = state?.tracker.getAverageTPS() ?? 0;
-    if (state && streamedAvg > 0) {
-      return {
-        totalTokens,
-        avgTps: correctedAverage(streamedAvg, streamed, providerVisible),
-        elapsedMs: state.tracker.getElapsedMs(),
-      };
-    }
-    const elapsedMs = Math.max(0, completedAt - createdAt);
-    return {
-      totalTokens,
-      avgTps: elapsedMs > 0 ? totalTokens / (elapsedMs / 1000) : 0,
-      elapsedMs,
-    };
-  }
-
   function publishFinal(
     sessionId: string,
-    reading: { totalTokens: number; avgTps: number; elapsedMs: number }
+    reading: ReturnType<typeof settledTokenReading>
   ): boolean {
     const { totalTokens, avgTps, elapsedMs } = reading;
-    if (totalTokens <= 0 || !(avgTps > 0)) {
+    if (totalTokens <= 0) {
       return false;
     }
 
@@ -598,6 +562,9 @@ const tui: TuiPlugin = async (api) => {
       totalTokens,
       elapsedMs,
       active: false,
+      tokenizerStatus: state?.tokenizerStatus ?? "unavailable" as const,
+      providerStepRate: reading.providerStepRate,
+      providerReported: reading.providerReported,
       cacheReadTokens: state?.cacheReadTokens ?? 0,
       cacheWriteTokens: state?.cacheWriteTokens ?? 0,
       inputTokens: state?.inputTokens ?? 0,
@@ -641,6 +608,7 @@ const tui: TuiPlugin = async (api) => {
     clearStallTimer(sessionId);
     sessions.delete(sessionId);
     partTextCache.delete(sessionId);
+    for (const id of messageRoles.get(sessionId)?.keys() ?? []) messageModels.delete(id);
     messageRoles.delete(sessionId);
   }
 
@@ -684,40 +652,25 @@ const tui: TuiPlugin = async (api) => {
     );
   }
 
-  function countTokenDifference(previousText: string, nextText: string): number {
-    return Math.max(0, tokenizer.count(nextText) - tokenizer.count(previousText));
-  }
-
-  function rememberDeltaText(sessionId: string, messageId: string, partId: string, delta: string): number {
-    const cache = getPartTextCache(sessionId);
-
-    for (const partType of COUNTABLE_PART_TYPES) {
-      const key = `${messageId}:${partId}:${partType}`;
-      const existing = cache.get(key);
-      cache.set(key, `${typeof existing === "string" ? existing : ""}${delta}`);
+  function countPart(
+    sessionId: string, messageId: string, partId: string, text: string, snapshot: boolean
+  ): void {
+    if (!text || messageRoles.get(sessionId)?.get(messageId) !== "assistant") return;
+    const model = messageModels.get(messageId);
+    const state = getSessionState(sessionId);
+    if (!model) {
+      if (state.tokenizerStatus !== "unavailable") {
+        state.tokenizerStatus = "unavailable";
+        publish(sessionId, true);
+      }
+      return;
     }
-
-    const liveKey = `${messageId}:${partId}:live`;
-    let counter = cache.get(liveKey);
-    if (typeof counter === "string" || counter === undefined) {
-      counter = createIncrementalCounter(tokenizerAlgorithm);
-      cache.set(liveKey, counter);
-    }
-    return counter.add(delta);
-  }
-
-  function shouldTrackText(sessionId: string, messageId: string, text: string): boolean {
-    if (text.length === 0) {
-      return false;
-    }
-    return messageRoles.get(sessionId)?.get(messageId) === "assistant";
+    state.tokenizerStatus = model.status;
+    const count = countPartTokens(getPartTextCache(sessionId), `${messageId}:${partId}`, model, text, snapshot);
+    if (count !== undefined) recordTokenCount(sessionId, count);
   }
 
   function recordTokenCount(sessionId: string, tokenCount: number): boolean {
-    if (tokenCount === 0) {
-      return false;
-    }
-
     const now = Date.now();
     const state = getSessionState(sessionId);
     if (state.firstTokenAt === null) {
@@ -770,6 +723,10 @@ const tui: TuiPlugin = async (api) => {
     const roleCache = messageRoles.get(sessionId) ?? new Map<string, Role>();
     messageRoles.set(sessionId, roleCache);
     roleCache.set(info.id, info.role);
+    if (info.role === "assistant") {
+      const model = resolveModelTokenizer(info.providerID, info.modelID);
+      if (model) messageModels.set(info.id, model);
+    }
 
     // Subagent sessions announce their agent through message payloads; parts never carry
     // it. User messages name the agent that owns the session, assistant messages carry
@@ -821,13 +778,8 @@ const tui: TuiPlugin = async (api) => {
     const state = sessions.get(sessionId);
     const output = typeof info.tokens.output === "number" ? info.tokens.output : 0;
     const reasoning = typeof info.tokens.reasoning === "number" ? info.tokens.reasoning : 0;
-    const reading = settledReading(
-      state,
-      output + reasoning,
-      // Streamed reasoning with none reported is not comparable (see the v2 meter): unused.
-      state?.sawReasoning && reasoning === 0 ? 0 : output + (state?.sawReasoning ? reasoning : 0),
-      info.time.created,
-      info.time.completed
+    const reading = settledTokenReading(
+      state?.tracker, output + reasoning, Math.max(0, info.time.completed - info.time.created)
     );
 
     // Every other message settles the same way, including one that ends to run tools: its
@@ -846,15 +798,8 @@ const tui: TuiPlugin = async (api) => {
     if (event.properties.field !== "text") {
       return;
     }
-    if (shouldTrackText(event.properties.sessionID, event.properties.messageID, event.properties.delta)) {
-      const tokenCount = rememberDeltaText(
-        event.properties.sessionID,
-        event.properties.messageID,
-        event.properties.partID,
-        event.properties.delta
-      );
-      recordTokenCount(event.properties.sessionID, tokenCount);
-    }
+    const { sessionID, messageID, partID, delta } = event.properties;
+    countPart(sessionID, messageID, partID, delta, false);
   }));
 
   disposers.push(api.event.on("message.part.updated", (event) => {
@@ -873,20 +818,7 @@ const tui: TuiPlugin = async (api) => {
       }
     })();
 
-    const sessionCache = getPartTextCache(event.properties.sessionID);
-
-    const cacheKey = `${part.messageID}:${part.id}:${part.type}`;
-    const cached = sessionCache.get(cacheKey);
-    const previousText = typeof cached === "string" ? cached : "";
-    if (shouldTrackText(event.properties.sessionID, part.messageID, text)) {
-      const tokenCount = text.startsWith(previousText)
-        ? countTokenDifference(previousText, text)
-        : tokenizer.count(text);
-      sessionCache.set(cacheKey, text);
-      if (recordTokenCount(event.properties.sessionID, tokenCount) && part.type === "reasoning") {
-        getSessionState(event.properties.sessionID).sawReasoning = true;
-      }
-    }
+    countPart(event.properties.sessionID, part.messageID, part.id, text, true);
   }));
 
   disposers.push(api.event.on("session.idle", (event) => {
@@ -905,6 +837,7 @@ const tui: TuiPlugin = async (api) => {
     sessions.clear();
     partTextCache.clear();
     messageRoles.clear();
+    messageModels.clear();
     sessionCacheUsage.clear();
     accountedCacheUsage.clear();
     cacheAccountingSeenAt.clear();

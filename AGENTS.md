@@ -22,8 +22,9 @@ OpenCode plugin that tracks AI token throughput in real-time. Displays TPS stati
 │   ├── index.ts          # dual-host module: { id, server (v1), setup (v2) }
 │   ├── tui.tsx           # dual-host TUI module: { id, tui (v1), setup (v2) }
 │   ├── types.ts          # v1 TypeScript interfaces
-│   ├── tracker.ts        # interval-based rate tracking + correctedAverage - shared v1/v2
-│   ├── tokenCounter.ts   # Heuristic token counting - shared v1/v2
+│   ├── tracker.ts        # interval-based rate tracking and settled readings - shared v1/v2
+│   ├── modelTokenizer.ts # Model-to-encoding selection and lazy oc-tokenizer loading
+│   ├── streamCounter.ts  # Incremental counting at stable tokenizer boundaries
 │   ├── config.ts         # Config loading (env + JSON + v2 inline options) - shared
 │   ├── constants.ts      # Shared constants
 │   ├── format.ts         # Shared meter text formatting (v1 + v2 render identically)
@@ -33,7 +34,7 @@ OpenCode plugin that tracks AI token throughput in real-time. Displays TPS stati
 │   │   ├── types.ts      # Structural v2 API types (events, contexts, slots, storage)
 │   │   ├── dispatch.ts   # routes v2 setup() to TUI or server by context shape
 │   │   ├── meter.ts      # v2 session tracking core - drives both v2 entries
-│   │   ├── metrics.ts    # calibration + turn decomposition (TTFT, tool time)
+│   │   ├── metrics.ts    # attribution and turn timing (TTFT, tool time)
 │   │   ├── family.ts     # pure multi-session footer aggregation (select/label/format Σ line)
 │   │   ├── ledger.ts     # durable per-model rollup via ctx.storage.store
 │   │   ├── server.ts     # v2 server entry (no UI; wire-level TTFB hooks)
@@ -94,7 +95,7 @@ OpenCode plugin that tracks AI token throughput in real-time. Displays TPS stati
    `cli.json` `plugins` and `tui.json` `plugin` should use the same `dist` path.
 
 **Dual-host rule:** v1 files must keep working unchanged against `opencode`. v2 lives under `src/v2/`
-and shares only runtime-agnostic modules (tracker, tokenCounter, config, constants, format).
+and shares only runtime-agnostic modules (tracker, modelTokenizer, streamCounter, config, constants, format).
 Never import `src/ui.ts` or `src/types.ts` event types from v2 code — those are v1-shaped.
 
 ---
@@ -113,7 +114,7 @@ Never import `src/ui.ts` or `src/types.ts` event types from v2 code — those ar
 | TPS calculation | `src/tracker.ts` | Chunks rated over their generation interval (shared v1/v2) |
 | Meter text formatting | `src/format.ts` | Shared so v1 and v2 render identically |
 | UI display (v1 only) | `src/ui.ts` | Throttled toast updates; no v2 equivalent |
-| Token counting | `src/tokenCounter.ts` | Heuristic: chars/4, words/0.75, or chars/3 |
+| Token counting | `src/modelTokenizer.ts`, `src/streamCounter.ts` | Select a model encoding and count accumulated output |
 | Configuration | `src/config.ts` | Priority: project → global → env → v2 options |
 | Type definitions | `src/types.ts` | v1 interfaces; v2 types live in `src/v2/types.ts` |
 | Build output | `dist/` | ESM (.mjs) + CJS (.js) + types (.d.ts) + `dist/v2/` |
@@ -134,7 +135,7 @@ Never import `src/ui.ts` or `src/types.ts` event types from v2 code — those ar
 | `setupServer` | Function | `v2/server.ts` | v2 server setup; returns cleanup |
 | `createTracker` | Factory | `tracker.ts` | Interval-based rate tracker (shared) |
 | `createUIManager` | Factory | `ui.ts` | v1 toast display manager with throttling |
-| `createTokenizer` | Factory | `tokenCounter.ts` | Heuristic token counter (shared) |
+| `resolveModelTokenizer` | Function | `modelTokenizer.ts` | Resolves the active model's encoding |
 | `formatMeterText` | Function | `format.ts` | Shared meter line rendering |
 | `loadConfigSync` | Function | `config.ts` | Config loader (sync), optional overrides |
 | `Config` | Interface | `types.ts` | Plugin configuration shape |
@@ -178,10 +179,12 @@ Never import `src/ui.ts` or `src/types.ts` event types from v2 code — those ar
   );
   ```
 
-### Token Counting Heuristics
-- `chars_div_4`: Default, ~75% accuracy for English
-- `chars_div_3`: Code-optimized
-- `words_div_0_75`: Prose-optimized
+### Stream tokenization
+
+Use the active model's encoding for the accumulated content of each part. A BPE merge can
+decrease the token total, so forward signed changes to the tracker. Use the same timestamp
+path for text, reasoning, and tool arguments. Label oc-tokenizer proxy mappings and report
+missing encodings in the meter.
 
 ### Event Flow (v1)
 1. `message.part.updated` → Count delta tokens → Update tracker → Throttled UI update
@@ -236,12 +239,8 @@ from event `created` or v1's `info.time.completed`, which a remote service can s
 2. The opening chunk of a stream is total-only, never rated: it was generated over an interval the
    meter never saw. Dividing it by the ~10ms before the first publish produced 15,900 TPS.
 3. Nothing publishes until `tracker.isRateReady()` (>= `MIN_RATE_SPAN_MS` of generation).
-4. Never divide provider token counts by the streamed window. The settled average is the streamed
-   average, scaled by provider/streamed only inside `[MIN_PROVIDER_RATIO, MAX_PROVIDER_RATIO]`
-   (`correctedAverage`). Provider reasoning counts only if reasoning deltas actually streamed
-   (`sawReasoning`); hidden reasoning otherwise inflates the rate. If reasoning streamed but the
-   provider reports `reasoning: 0`, the count is ambiguous (folded into output, or omitted):
-   skip both correction and calibration for that step (live: rates scaled down 40%).
+4. Keep provider totals and the locally observed rate separate. A short single-chunk step
+   can use its whole duration. Label a whole-step rate computed from provider usage.
 5. Tool execution runs between steps, never inside a step's window, so it is never subtracted
    from a rate (`generationTps` equals the step average; `toolMs` is reported on its own).
 6. The ledger (`ledger.v2` store key) gets `generationMs` implied by the displayed rate, so its
@@ -342,9 +341,8 @@ bun run build                  # Build dual-format output
 3. Environment variables (`TPS_METER_*`)
 4. Inline overrides — v2 plugin `options` from `opencode.json`, passed as `loadConfigSync(overrides)`
 
-Note v2 dropped `tui.json`/`tui.jsonc` entirely (replaced by one global `cli.json`) and renamed
-the plugin config key from `plugin` to `plugins`. The plugin's own `tps-meter.json` files are
-unaffected.
+OpenCode 2 uses `plugins` in `opencode.json(c)`. Current v2 builds discover this plugin's TUI part through
+the server configuration. Earlier v2 builds may also require the entry under `plugins` in `cli.json`.
 
 ### Environment Variables
 - `TPS_METER_ENABLED` (boolean)
@@ -358,7 +356,7 @@ unaffected.
 - `TPS_METER_SHOW_CACHE_HIT` (boolean, default: true)
 - `TPS_METER_SHOW_TTFT` (boolean, default: false; v2 compact footer)
 - `TPS_METER_FORMAT` (compact|verbose|minimal; accepted, but no renderer reads it yet)
-- `TPS_METER_FALLBACK_HEURISTIC` (chars_div_4|chars_div_3|words_div_0_75)
+- `TPS_METER_FALLBACK_HEURISTIC` (legacy, accepted for config compatibility)
 - `TPS_METER_ENABLE_COLOR_CODING` (boolean, default: false)
 - `TPS_METER_SLOW_TPS_THRESHOLD` / `_FAST_TPS_THRESHOLD` (number, default: 10 / 50)
 
@@ -377,5 +375,4 @@ unaffected.
 - v2 API types are hand-written in `src/v2/types.ts` rather than imported from
   `@opencode-ai/plugin@next`: v1 and v2 types ship under the same package name so both cannot be
   installed at once, and the v2 API is beta and still changing.
-- No runtime dependencies: token counting is heuristic (`src/tokenCounter.ts`), calibrated on
-  v2 against provider counts.
+- `oc-tokenizer` is a runtime dependency. The build externalizes it and loads each vocabulary on demand.

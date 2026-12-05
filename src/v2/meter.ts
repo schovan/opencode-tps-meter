@@ -16,9 +16,10 @@
  * @module v2/meter
  */
 
-import { correctedAverage, createTracker } from "../tracker.js";
-import { createIncrementalCounter, type IncrementalCounter } from "../tokenCounter.js";
-import { createMetrics, type Calibration } from "./metrics.js";
+import { createTracker, settledTokenReading } from "../tracker.js";
+import { resolveModelTokenizer, type ModelTokenizer, type TokenizerStatus } from "../modelTokenizer.js";
+import { createStreamCounter, type StreamCounter } from "../streamCounter.js";
+import { createMetrics } from "./metrics.js";
 import {
   CLEANUP_INTERVAL_MS,
   INVALID_FINISH_REASONS,
@@ -32,6 +33,7 @@ import {
 import type { Config, TPSTracker } from "../types.js";
 import type {
   V2AnyMeterEvent,
+  V2SessionContentEnded,
   V2SessionExecutionSettled,
   V2SessionExecutionStarted,
   V2SessionStepStarted,
@@ -51,6 +53,8 @@ import type {
 const HANDLED_EVENT_TYPES: ReadonlySet<string> = new Set<V2AnyMeterEvent["type"]>([
   "session.text.delta",
   "session.reasoning.delta",
+  "session.text.ended",
+  "session.reasoning.ended",
   "session.step.ended",
   "session.step.failed",
   "session.usage.updated",
@@ -95,8 +99,9 @@ export interface V2Snapshot {
   modelKey: string;
   /** Agent that produced the current step, when known. */
   agent?: string;
-  /** Calibration samples backing this model's live estimate. 0 = uncalibrated. */
-  calibrationSamples: number;
+  tokenizerStatus?: TokenizerStatus;
+  providerStepRate?: boolean;
+  providerReported?: boolean;
   /** True when the turn was aborted; the reading is not trustworthy. */
   interrupted: boolean;
   /** Prompt tokens served from the cache this step (provider-reported). */
@@ -142,7 +147,9 @@ export interface V2StepMeasurement {
   modelKey: string;
   agent?: string;
   tokens: number;
-  /** Time spent generating `tokens`, implied by the step's measured rate. */
+  /** Tokens used for the throughput rate. Usage totals can include hidden output. */
+  rateTokens: number;
+  /** Duration of the measured window. */
   generationMs: number;
   cost: number;
   ttftMs: number;
@@ -150,10 +157,6 @@ export interface V2StepMeasurement {
 
 export interface V2MeterHooks {
   readonly onStepSettled?: (measurement: V2StepMeasurement) => void;
-  /** Per-model token calibration saved by an earlier session. */
-  readonly initialCalibration?: Readonly<Record<string, Calibration>>;
-  /** A model's calibration changed; persist it so the next session starts calibrated. */
-  readonly onCalibrated?: (modelKey: string, calibration: Calibration) => void;
 }
 
 export interface V2Meter {
@@ -193,11 +196,8 @@ interface SessionState {
   /** Wall-clock time of the most recent token; feeds snapshot `lastActivityAt`. */
   lastTokenWallAt: number | null;
   lastPublishedAt: number;
-  /**
-   * Reasoning deltas arrived this step. When they did not, provider-reported reasoning
-   * tokens were generated out of sight and must not be compared with what streamed.
-   */
-  sawReasoning: boolean;
+  tokenizer?: ModelTokenizer;
+  showedUnavailable: boolean;
   /** Prompt cache accounting from the latest step, for display.
    *
    * `input` here is OpenCode's `tokens.input`, which EXCLUDES cache reads and writes, so
@@ -294,27 +294,9 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       ? V2_UPDATE_INTERVAL_MS
       : config.updateIntervalMs;
 
-  const algorithm =
-    config.fallbackTokenHeuristic === "words_div_0_75"
-      ? "word"
-      : config.fallbackTokenHeuristic === "chars_div_3"
-        ? "code"
-        : "heuristic";
-
   const sessions = new Map<string, SessionState>();
-  const metrics = createMetrics({
-    initial: hooks?.initialCalibration,
-    onCalibrated: hooks?.onCalibrated,
-  });
-  /**
-   * One incremental counter per `${messageID}:${ordinal}:${kind}`.
-   *
-   * Previously this held the accumulated TEXT and re-counted it on every delta, which is
-   * O(total) per delta and O(n^2) per response — the word heuristic took 10.2s to absorb a
-   * 186k-character stream. Counters absorb each chunk once and never look back, which also
-   * means the full response text is no longer retained in memory.
-   */
-  const streamText = new Map<string, Map<string, IncrementalCounter>>();
+  const metrics = createMetrics();
+  const streamText = new Map<string, Map<string, StreamCounter>>();
   const publishTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Per session: fires when a live stream has gone quiet, to show its rate falling. */
   const stallTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -391,8 +373,8 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     setSnapshots(draft);
   }
 
-  function getStreamCache(sessionID: string): Map<string, IncrementalCounter> {
-    const cache = streamText.get(sessionID) ?? new Map<string, IncrementalCounter>();
+  function getStreamCache(sessionID: string): Map<string, StreamCounter> {
+    const cache = streamText.get(sessionID) ?? new Map<string, StreamCounter>();
     streamText.set(sessionID, cache);
     return cache;
   }
@@ -414,7 +396,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       lastPublishedWallAt: 0,
       firstTokenWallAt: null,
       dirty: false,
-      sawReasoning: false,
+      showedUnavailable: false,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       inputTokens: 0,
@@ -544,7 +526,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       generationTps: avgTps,
       modelKey: attribution.key,
       agent: attribution.agent,
-      calibrationSamples: metrics.samplesOf(sessionID),
+      tokenizerStatus: sessions.get(sessionID)?.tokenizer?.status ?? ("unavailable" as const),
       interrupted: turn.interrupted,
     };
   }
@@ -558,7 +540,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     // Nothing goes on screen until a rate is measurable: a figure computed over a few
     // milliseconds is noise, and it is exactly what produced five-digit readings.
     const totalTokens = state.tracker.getTotalTokens();
-    if (totalTokens === 0 || !state.tracker.isRateReady()) {
+    if (state.tokenizer && !state.tracker.isRateReady()) {
       return;
     }
 
@@ -588,11 +570,6 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
   }
 
   /**
-   * Publishes terminal stats for a completed turn.
-   * `totalTokens` is provider-reported where available, so the final figure is exact
-   * rather than heuristic.
-   */
-  /**
    * Tokens billed to the session that no step accounted for.
    *
    * session.usage.updated is cumulative and includes work the user never asked for
@@ -607,49 +584,15 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     return Math.max(0, usage.cumulativeTokens - usage.observedStepTokens);
   }
 
-  /**
-   * The settled figures for a step that just ended.
-   *
-   * The rate comes from what streamed, timed by when it streamed, corrected by the provider's
-   * count when the two agree (see correctedAverage). A step too short to time (one chunk, or
-   * none) falls back to its whole duration from step start. That includes time to first
-   * token, so it reads low rather than high.
-   */
-  function settledReading(
-    sessionID: string,
-    state: SessionState | undefined,
-    providerTokens: number,
-    providerVisible: number,
-    endedAt: number
-  ): { totalTokens: number; avgTps: number; elapsedMs: number } {
-    const streamed = state?.tracker.getTotalTokens() ?? 0;
-    const totalTokens = providerTokens > 0 ? providerTokens : streamed;
-    const streamedAvg = state?.tracker.getAverageTPS() ?? 0;
-    if (state && streamedAvg > 0) {
-      return {
-        totalTokens,
-        avgTps: correctedAverage(streamedAvg, streamed, providerVisible),
-        elapsedMs: state.tracker.getElapsedMs(),
-      };
-    }
-    const startedAt = stepStartedAt.get(sessionID);
-    const elapsedMs = startedAt !== undefined ? Math.max(0, endedAt - startedAt) : 0;
-    return {
-      totalTokens,
-      avgTps: elapsedMs > 0 ? totalTokens / (elapsedMs / 1000) : 0,
-      elapsedMs,
-    };
-  }
-
   function publishFinal(
     sessionID: string,
-    reading: { totalTokens: number; avgTps: number; elapsedMs: number },
+    reading: ReturnType<typeof settledTokenReading>,
     overheadTokens: number,
     at: number,
     stepCache?: StepCacheFields
   ): boolean {
     const { totalTokens, avgTps, elapsedMs } = reading;
-    if (totalTokens <= 0 || !(avgTps > 0)) {
+    if (totalTokens <= 0) {
       return false;
     }
     const state = sessions.get(sessionID);
@@ -674,6 +617,8 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
         ...cacheFields,
         ...sessionCacheFields(sessionID),
         ...derivedFields(sessionID, avgTps),
+        providerStepRate: reading.providerStepRate,
+        providerReported: reading.providerReported,
       });
     });
     return true;
@@ -814,36 +759,29 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     scheduleActivePublish(sessionID, Math.max(1, initialDelayRemaining, throttleDelayRemaining));
   }
 
-  /**
-   * Counts the tokens a delta adds.
-   *
-   * Delegates to a per-stream incremental counter. Counting each chunk in isolation would
-   * drift, because heuristics like chars/4 are not additive across chunk boundaries; the
-   * counter keeps the running total instead, so the result matches counting the whole text
-   * at once without ever re-reading it.
-   */
-  function countDelta(
-    sessionID: string,
-    messageID: string,
-    ordinal: number,
-    kind: "text" | "reasoning",
-    delta: string
-  ): number {
+  function countDelta(sessionID: string, key: string, delta: string, at: number): void {
+    metrics.onFirstToken(sessionID, at);
+    const state = getSessionState(sessionID);
+    if (!state.tokenizer) {
+      if (!state.showedUnavailable) {
+        state.showedUnavailable = true;
+        state.lastTokenWallAt = Date.now();
+        if (!sessionSpawnAt.has(sessionID)) sessionSpawnAt.set(sessionID, at);
+        publish(sessionID, true, at);
+      }
+      return;
+    }
     const cache = getStreamCache(sessionID);
-    const key = `${messageID}:${ordinal}:${kind}`;
     let counter = cache.get(key);
     if (!counter) {
-      counter = createIncrementalCounter(algorithm);
+      counter = createStreamCounter(state.tokenizer);
       cache.set(key, counter);
     }
-    return counter.add(delta);
+    recordTokens(sessionID, counter.add(delta), at);
   }
 
   /** Records tokens that arrived at `at` (host clock), rated over the gap since the last. */
   function recordTokens(sessionID: string, tokenCount: number, at: number): void {
-    if (tokenCount <= 0) {
-      return;
-    }
     const state = getSessionState(sessionID);
     if (state.firstTokenAt === null) {
       state.firstTokenAt = at;
@@ -860,21 +798,18 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     stallTimers.set(sessionID, setTimeout(() => republishStalled(sessionID), STALL_REPUBLISH_MS));
   }
 
+  function contentKey(event: V2SessionTextDelta | V2SessionReasoningDelta | V2SessionContentEnded): string {
+    const { assistantMessageID, ordinal } = event.data;
+    const kind = event.type.startsWith("session.reasoning.") ? "reasoning" : "text";
+    return `${assistantMessageID}:${ordinal}:${kind}`;
+  }
+
   function handleDelta(event: V2SessionTextDelta | V2SessionReasoningDelta): void {
-    const { sessionID, assistantMessageID, ordinal, delta } = event.data;
+    const { sessionID, delta } = event.data;
     if (typeof delta !== "string" || delta.length === 0) {
       return;
     }
-    const kind = event.type === "session.reasoning.delta" ? "reasoning" : "text";
-    const at = eventTime(event, Date.now());
-    if (kind === "reasoning") {
-      getSessionState(sessionID).sawReasoning = true;
-    }
-    const raw = countDelta(sessionID, assistantMessageID, ordinal, kind, delta);
-    metrics.onFirstToken(sessionID, at);
-    // scale() applies the model's learned chars-per-token factor and carries the fractional
-    // remainder, so calibration never silently drops sub-token amounts.
-    recordTokens(sessionID, metrics.scale(sessionID, raw), at);
+    countDelta(sessionID, contentKey(event), delta, eventTime(event, Date.now()));
   }
 
   function toolInputKey(event: { data: { assistantMessageID?: string; id: string } }): string {
@@ -911,18 +846,8 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       added = text.slice(counted);
       inputs.delete(key);
     }
-    if (added.length === 0) {
-      return;
-    }
-
-    const cache = getStreamCache(sessionID);
-    let counter = cache.get(key);
-    if (!counter) {
-      counter = createIncrementalCounter(algorithm);
-      cache.set(key, counter);
-    }
-    metrics.onFirstToken(sessionID, at);
-    recordTokens(sessionID, metrics.scale(sessionID, counter.add(added)), at);
+    if (added) countDelta(sessionID, key, added, at);
+    if (event.type === "session.tool.input.ended") streamText.get(sessionID)?.delete(key);
   }
 
   function handleUsageUpdated(event: V2SessionUsageUpdated): void {
@@ -935,7 +860,10 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
   }
 
   function handleStepStarted(event: V2SessionStepStarted): void {
-    metrics.onStepStarted(event.data.sessionID, event.data.model, event.data.agent);
+    const { sessionID, model, agent } = event.data;
+    const state = getSessionState(sessionID);
+    state.tokenizer = resolveModelTokenizer(model?.providerID, model?.id);
+    metrics.onStepStarted(sessionID, model, agent);
     // Prefer the step's own start stamp: the event is published with the first output, so its
     // `created` would leave a whole-call delivery's generation time out of the window.
     const created = eventTime(event, Date.now());
@@ -969,8 +897,8 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
   }
 
   /**
-   * Folds a settled step's provider usage into the session: cache accounting, the observed
-   * total behind the overhead residual, and one calibration sample.
+   * Folds a settled step's provider usage into the session: cache accounting, and the
+   * observed total behind the overhead residual.
    *
    * Runs for every step that reports usage — including one that ends to run tools, and one
    * that never streamed anything — so none of them is missing from the session figures.
@@ -978,7 +906,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
   function foldStepUsage(
     sessionID: string,
     tokens: V2SessionStepEnded["data"]["tokens"] | undefined
-  ): { stepCache: StepCacheFields; providerTokens: number; providerVisible: number } {
+  ): { stepCache: StepCacheFields; providerTokens: number } {
     const stepCache: StepCacheFields = {
       cacheReadTokens: toTokenCount(tokens?.cache?.read),
       cacheWriteTokens: toTokenCount(tokens?.cache?.write),
@@ -1002,22 +930,14 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     if (providerTokens > 0) {
       usage.observedStepTokens += providerTokens;
     }
-    // Compare like with like: reasoning the host never streamed is in the provider's count
-    // but not in the heuristic one, so it would skew both calibration and the step's rate.
-    // And when reasoning streamed but the provider reports none, it either folded reasoning
-    // into `output` or left it out; either way the count is not comparable, so it is unused
-    // (0) rather than guessed at. Live testing hit exactly this and scaled rates down 40%.
-    const providerVisible =
-      state?.sawReasoning && reasoning === 0 ? 0 : output + (state?.sawReasoning ? reasoning : 0);
-    metrics.calibrate(sessionID, providerVisible);
-    return { stepCache, providerTokens, providerVisible };
+    return { stepCache, providerTokens };
   }
 
   function handleStepEnded(event: V2SessionStepEnded): void {
     const { sessionID, finish } = event.data;
     const now = eventTime(event, Date.now());
     const state = sessions.get(sessionID);
-    const { stepCache, providerTokens, providerVisible } = foldStepUsage(
+    const { stepCache, providerTokens } = foldStepUsage(
       sessionID,
       event.data.tokens
     );
@@ -1031,7 +951,9 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
 
     // Every other step settles the same way, including one that ends to run tools: its
     // reading stays on screen, frozen, until the next step streams.
-    const reading = settledReading(sessionID, state, providerTokens, providerVisible, now);
+    const startedAt = stepStartedAt.get(sessionID);
+    const durationMs = startedAt === undefined ? 0 : Math.max(0, now - startedAt);
+    const reading = settledTokenReading(state?.tracker, providerTokens, durationMs);
     if (!publishFinal(sessionID, reading, overheadFor(sessionID), now, stepCache)) {
       // Nothing measurable to show, but the step's cache accounting still belongs on screen.
       mergeSnapshotCache(sessionID, stepCache);
@@ -1052,7 +974,8 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
         modelKey: attribution.key,
         agent: attribution.agent,
         tokens: reading.totalTokens,
-        generationMs: (reading.totalTokens / reading.avgTps) * 1000,
+        rateTokens: reading.avgTps * reading.elapsedMs / 1000,
+        generationMs: reading.elapsedMs,
         cost: typeof event.data.cost === "number" && event.data.cost > 0 ? event.data.cost : 0,
         ttftMs,
       });
@@ -1087,6 +1010,10 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
         case "session.text.delta":
         case "session.reasoning.delta":
           handleDelta(event);
+          break;
+        case "session.text.ended":
+        case "session.reasoning.ended":
+          streamText.get(event.data.sessionID)?.delete(contentKey(event));
           break;
         case "session.usage.updated":
           handleUsageUpdated(event);

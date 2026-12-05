@@ -77,6 +77,12 @@ export type V2SessionReasoningDelta = V2Envelope<
   }
 >;
 
+/** The host flushes pending deltas before ending a text or reasoning part. */
+export type V2SessionContentEnded = V2Envelope<
+  "session.text.ended" | "session.reasoning.ended",
+  { sessionID: string; assistantMessageID: string; ordinal: number; text: string }
+>;
+
 /** A model step finished. Replaces v1 `message.updated` with `info.time.completed`. */
 export type V2SessionStepEnded = V2Envelope<
   "session.step.ended",
@@ -106,6 +112,7 @@ export type V2SessionIdle = V2Envelope<"session.idle", { sessionID: string }>;
 export type V2MeterEvent =
   | V2SessionTextDelta
   | V2SessionReasoningDelta
+  | V2SessionContentEnded
   | V2SessionStepEnded
   | V2SessionUsageUpdated
   | V2SessionIdle;

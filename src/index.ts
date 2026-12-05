@@ -17,9 +17,10 @@ import type {
   AgentDisplayState,
 } from "./types.js";
 import { agentNameFromMessage } from "./agentName.js";
-import { correctedAverage, createTracker } from "./tracker.js";
+import { createTracker, settledTokenReading } from "./tracker.js";
 import { createUIManager } from "./ui.js";
-import { createTokenizer, createIncrementalCounter, type IncrementalCounter } from "./tokenCounter.js";
+import { resolveModelTokenizer, type ModelTokenizer, type TokenizerStatus } from "./modelTokenizer.js";
+import { countPartTokens, type PartCounter } from "./streamCounter.js";
 import { loadConfigSync, defaultConfig } from "./config.js";
 import { setupAuto as setupV2 } from "./v2/dispatch.js";
 import type { V2Cleanup, V2ServerContext, V2TuiContext } from "./v2/types.js";
@@ -203,8 +204,7 @@ function TpsMeterPlugin(
     label: string;
     firstTokenAt: number | null;
     lastUpdated: number;
-    /** A reasoning part produced tokens; otherwise reported reasoning was never streamed. */
-    sawReasoning?: boolean;
+    tokenizerStatus?: TokenizerStatus;
     /** Agent metadata - may not be populated for cross-session agents */
     agent?: AgentIdentity;
     agentId?: string;
@@ -213,24 +213,14 @@ function TpsMeterPlugin(
 
   interface SessionTrackingState {
     aggregate: TrackerInstance;
+    tokenizerStatus?: TokenizerStatus;
     aggregateFirstTokenAt: number | null;
     messageTrackers: Map<string, MessageTrackerState>;
   }
 
   const sessionTrackers = new Map<string, SessionTrackingState>();
-  /**
-   * Per-part stream state.
-   *
-   * Part-type keys hold accumulated TEXT, because the `message.part.updated` path diffs a
-   * full part against what deltas already counted. The `:live` key instead holds an
-   * incremental counter: it was only ever read to compute a token difference, and doing that
-   * by re-counting the whole accumulated string is O(total) per delta — 1.6s of blocking work
-   * across a 62k-character response under the word heuristic.
-   *
-   * Both live in one map so the existing prefix-based cleanup collects them together.
-   */
-  const partTextCache = new Map<string, Map<string, string | IncrementalCounter>>();
-  const messageTokenCache = new Map<string, Map<string, number>>();
+  const partTextCache = new Map<string, Map<string, PartCounter>>();
+  const messageModels = new Map<string, ModelTokenizer>();
   const messageRoleCache = new Map<
     string,
     Map<string, "user" | "assistant" | "system">
@@ -260,13 +250,7 @@ function TpsMeterPlugin(
   const ui = resolvedConfig.toastFallback
     ? createUIManager(safeContext.client || {}, resolvedConfig)
     : createNoopUIManager();
-  const tokenizerAlgorithm =
-    resolvedConfig.fallbackTokenHeuristic === "words_div_0_75"
-      ? "word"
-      : resolvedConfig.fallbackTokenHeuristic === "chars_div_3"
-        ? "code"
-        : "heuristic";
-  const tokenizer = createTokenizer(tokenizerAlgorithm);
+
 
   logger.info("[TpsMeter] Plugin initialized and ready");
 
@@ -384,12 +368,14 @@ function TpsMeterPlugin(
    * primary has no measurable rate yet, so the caller can fall back to agent lines alone.
    */
   function showPrimaryLine(agents: AgentDisplayState[]): boolean {
-    const primary = primarySessionId ? sessionTrackers.get(primarySessionId)?.aggregate : undefined;
-    if (!primary?.isRateReady()) {
+    const session = primarySessionId ? sessionTrackers.get(primarySessionId) : undefined;
+    const primary = session?.aggregate;
+    const status = session?.tokenizerStatus;
+    if (!primary || (!primary.isRateReady() && status !== "unavailable")) {
       return false;
     }
     const liveTps = primary.getSmoothedTPS();
-    if (liveTps < resolvedConfig.minVisibleTPS) {
+    if (status !== "unavailable" && liveTps < resolvedConfig.minVisibleTPS) {
       return false;
     }
     ui.updateDisplay(
@@ -397,7 +383,9 @@ function TpsMeterPlugin(
       primary.getAverageTPS(),
       primary.getTotalTokens(),
       primary.getElapsedMs(),
-      agents
+      agents,
+      undefined,
+      status
     );
     return true;
   }
@@ -446,6 +434,7 @@ function TpsMeterPlugin(
           avgTps: trackerState.tracker.getAverageTPS(),
           totalTokens: trackerState.tracker.getTotalTokens(),
           elapsedMs: now - trackerState.firstTokenAt,
+          tokenizerStatus: trackerState.tokenizerStatus,
         });
       }
     }
@@ -569,42 +558,13 @@ function TpsMeterPlugin(
 
     sessionTrackers.clear();
     partTextCache.clear();
-    messageTokenCache.clear();
     messageRoleCache.clear();
+    messageModels.clear();
     sessionAgentNameCache.clear();
     messageAgentCache.clear();
     primarySessionId = null;
 
     ui.clear();
-  }
-
-  function getPartTextCache(sessionId: string): Map<string, string | IncrementalCounter> {
-    const sessionCache =
-      partTextCache.get(sessionId) || new Map<string, string | IncrementalCounter>();
-    partTextCache.set(sessionId, sessionCache);
-    return sessionCache;
-  }
-
-  function countTokenDifference(previousText: string, nextText: string): number {
-    return Math.max(0, tokenizer.count(nextText) - tokenizer.count(previousText));
-  }
-
-  function rememberDeltaText(sessionId: string, messageId: string, partId: string, delta: string): number {
-    const sessionCache = getPartTextCache(sessionId);
-
-    for (const partType of COUNTABLE_PART_TYPES) {
-      const key = `${messageId}:${partId}:${partType}`;
-      const existing = sessionCache.get(key);
-      sessionCache.set(key, `${typeof existing === "string" ? existing : ""}${delta}`);
-    }
-
-    const liveKey = `${messageId}:${partId}:live`;
-    let counter = sessionCache.get(liveKey);
-    if (typeof counter === "string" || counter === undefined) {
-      counter = createIncrementalCounter(tokenizerAlgorithm);
-      sessionCache.set(liveKey, counter);
-    }
-    return counter.add(delta);
   }
 
 /**
@@ -642,7 +602,8 @@ function handleMessagePartUpdated(event: MessageEvent): void {
     } else {
       delta = partText;
     }
-  } else if (deltaSessionId && deltaMessageId && event.properties.delta) {
+  } else if (deltaSessionId && deltaMessageId && event.properties.delta &&
+    (event.properties.field === undefined || event.properties.field === "text")) {
     // message.part.delta path — no Part object, delta string is the token chunk
     sessionId = deltaSessionId;
     messageId = deltaMessageId;
@@ -662,26 +623,20 @@ function handleMessagePartUpdated(event: MessageEvent): void {
     return;
   }
 
-  let tokenCount: number;
-  if (part && !event.properties.delta && partText !== undefined) {
-    const sessionCache = getPartTextCache(sessionId);
-    const cacheKey = `${part.messageID}:${part.id}:${part.type}`;
-    const cached = sessionCache.get(cacheKey);
-    const previousText = typeof cached === "string" ? cached : "";
-    tokenCount = partText.startsWith(previousText)
-      ? countTokenDifference(previousText, partText)
-      : tokenizer.count(partText);
-    sessionCache.set(cacheKey, partText);
-  } else {
-    tokenCount = rememberDeltaText(sessionId, messageId, partId || "delta", delta);
-  }
-
-  if (tokenCount === 0) {
-    return;
-  }
-
+  const model = messageModels.get(messageId);
   const sessionState = getOrCreateSessionState(sessionId);
   const messageTracker = getOrCreateMessageTrackerState(sessionId, messageId);
+  messageTracker.tokenizerStatus = model?.status ?? "unavailable";
+  sessionState.tokenizerStatus = messageTracker.tokenizerStatus;
+  let tokenCount: number | undefined = 0;
+  if (model) {
+    const parts = partTextCache.get(sessionId) ?? new Map<string, PartCounter>();
+    partTextCache.set(sessionId, parts);
+    tokenCount = countPartTokens(
+      parts, `${messageId}:${partId ?? "delta"}`, model, delta, !!part && !event.properties.delta
+    );
+  }
+  if (tokenCount === undefined) return;
 
   const now = Date.now();
   cleanupStaleMessages(now);
@@ -708,18 +663,9 @@ function handleMessagePartUpdated(event: MessageEvent): void {
     logger.debug(`[TpsMeter] Tracker initialized ${metaLabel} (${metaInfo}) session=${sessionId} primary=${primarySessionId} isBg=${isBg} key=${trackerKey} message=${messageId} part=${part?.id ?? event.properties.partID ?? "?"}`);
   }
   messageTracker.lastUpdated = now;
-  if (part?.type === "reasoning") {
-    messageTracker.sawReasoning = true;
-  }
 
   sessionState.aggregate.recordTokens(tokenCount, now);
   messageTracker.tracker.recordTokens(tokenCount, now);
-
-  const messageCache =
-    messageTokenCache.get(sessionId) || new Map<string, number>();
-  messageTokenCache.set(sessionId, messageCache);
-  const previousTokens = messageCache.get(messageId) ?? 0;
-  messageCache.set(messageId, previousTokens + tokenCount);
 
   const smoothedTps = sessionState.aggregate.getSmoothedTPS();
   const avgTps = sessionState.aggregate.getAverageTPS();
@@ -776,46 +722,23 @@ function handleMessagePartUpdated(event: MessageEvent): void {
     if (info.role === "assistant") {
       const sessionId = info.sessionID;
       const sessionCache = partTextCache.get(sessionId);
-      const tokenCache = messageTokenCache.get(sessionId) || new Map<string, number>();
-      messageTokenCache.set(sessionId, tokenCache);
       const outputTokens = info.tokens?.output ?? 0;
       const reasoningTokens = info.tokens?.reasoning ?? 0;
       const reportedTokens = outputTokens + reasoningTokens;
       const messageId = info.id;
+      const model = resolveModelTokenizer(info.providerID, info.modelID);
+      if (model) messageModels.set(messageId, model);
 
       const messageTracker = getOrCreateMessageTrackerState(sessionId, messageId);
       // Agent name is already cached in messageAgentCache by the code above
 
-      const previous = tokenCache.get(messageId) ?? 0;
-      const nextTokens = Math.max(previous, reportedTokens);
-      tokenCache.set(messageId, nextTokens);
-
       if (info.time?.completed) {
         const completedAt = info.time?.completed ?? Date.now();
         const createdAt = info.time?.created ?? completedAt;
-        const cachedTokens = tokenCache.get(messageId) ?? 0;
-        const totalTokens = reportedTokens > 0 ? reportedTokens : cachedTokens;
-        // Rate what streamed over when it streamed (local clock on both ends), corrected by
-        // the provider's count when the two agree. A message too short to time falls back to
-        // created -> completed: both server timestamps, so the clocks never mix.
-        const streamedAvg = messageTracker.tracker.getAverageTPS();
-        const elapsedMs =
-          streamedAvg > 0
-            ? messageTracker.tracker.getElapsedMs()
-            : Math.max(0, completedAt - createdAt);
-        const avgTps =
-          streamedAvg > 0
-            ? correctedAverage(
-                streamedAvg,
-                messageTracker.tracker.getTotalTokens(),
-                // Streamed reasoning with none reported is not comparable: unused.
-                messageTracker.sawReasoning && reasoningTokens === 0
-                  ? 0
-                  : outputTokens + (messageTracker.sawReasoning ? reasoningTokens : 0)
-              )
-            : elapsedMs > 0
-              ? totalTokens / (elapsedMs / 1000)
-              : 0;
+        const reading = settledTokenReading(
+          messageTracker.tracker, reportedTokens, Math.max(0, completedAt - createdAt)
+        );
+        const { totalTokens, avgTps, elapsedMs } = reading;
         const hasValidFinish =
           info.finish !== undefined &&
           info.finish !== null &&
@@ -828,7 +751,7 @@ function handleMessagePartUpdated(event: MessageEvent): void {
             read: info.tokens?.cache?.read ?? 0,
             write: info.tokens?.cache?.write ?? 0,
             input: info.tokens?.input ?? 0,
-          });
+          }, { ...reading, tokenizerStatus: model?.status });
 
           logger.info(
             `[TpsMeter] Session ${sessionId} complete: ${totalTokens} tokens in ${(elapsedMs / 1000).toFixed(1)}s (avg ${avgTps.toFixed(1)} TPS)`
@@ -836,7 +759,7 @@ function handleMessagePartUpdated(event: MessageEvent): void {
         }
       }
 
-      if (sessionCache) {
+      if (info.time?.completed && sessionCache) {
         for (const key of sessionCache.keys()) {
           if (key.startsWith(`${info.id}:`)) {
             sessionCache.delete(key);
@@ -844,8 +767,8 @@ function handleMessagePartUpdated(event: MessageEvent): void {
         }
       }
       if (info.time?.completed) {
-        tokenCache.delete(messageId);
         roleCache.delete(messageId);
+        messageModels.delete(messageId);
         removeMessageTrackerState(sessionId, messageId);
       }
     }
@@ -872,7 +795,7 @@ function handleMessagePartUpdated(event: MessageEvent): void {
     // Remove tracker for this specific session
     sessionTrackers.delete(sessionId);
     partTextCache.delete(sessionId);
-    messageTokenCache.delete(sessionId);
+    for (const id of messageRoleCache.get(sessionId)?.keys() ?? []) messageModels.delete(id);
     messageRoleCache.delete(sessionId);
     sessionAgentNameCache.delete(sessionId);
 
@@ -898,7 +821,6 @@ function handleMessagePartUpdated(event: MessageEvent): void {
 
     let cleanedCount = 0;
     for (const [sessionId, sessionState] of sessionTrackers) {
-      const tokenCache = messageTokenCache.get(sessionId);
       const roleCache = messageRoleCache.get(sessionId);
       const sessionCache = partTextCache.get(sessionId);
 
@@ -919,8 +841,8 @@ function handleMessagePartUpdated(event: MessageEvent): void {
         if (messageTracker) {
           sessionState.messageTrackers.delete(key);
           const messageId = messageTracker.messageId;
-          tokenCache?.delete(messageId);
           roleCache?.delete(messageId);
+          messageModels.delete(messageId);
           if (sessionCache) {
             for (const cacheKey of sessionCache.keys()) {
               if (cacheKey.startsWith(`${messageId}:`)) {

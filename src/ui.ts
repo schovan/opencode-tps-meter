@@ -3,7 +3,8 @@
  * Handles display of token processing statistics with throttling and dual-mode support
  */
 
-import type { Config, OpenCodeClient, DisplayState, AgentDisplayState, TokenCacheInfo, UIManager as IUIManager } from "./types.js";
+import type { TokenizerStatus } from "./modelTokenizer.js";
+import type { DisplayTokenSource, Config, OpenCodeClient, DisplayState, AgentDisplayState, TokenCacheInfo, UIManager as IUIManager } from "./types.js";
 import { MIN_TOAST_INTERVAL_MS, DEFAULT_TOAST_DURATION_MS, FINAL_STATS_DURATION_MS } from "./constants.js";
 import { formatCachePercent } from "./format.js";
 
@@ -82,7 +83,9 @@ export function createUIManager(
   function formatPrimaryLine(state: DisplayState): string {
     const parts: string[] = [];
 
-    if (uiConfig.showInstant || uiConfig.showAverage) {
+    if (state.tokenizerStatus === "unavailable" && !state.providerStepRate) {
+      parts.push("TPS unavailable (no model tokenizer)");
+    } else if (uiConfig.showInstant || uiConfig.showAverage) {
       const tpsParts: string[] = [];
       if (uiConfig.showInstant) {
         tpsParts.push(`TPS: ${state.instantTps.toFixed(1)}`);
@@ -95,8 +98,10 @@ export function createUIManager(
       }
     }
 
-    if (uiConfig.showTotalTokens) {
-      parts.push(`tokens: ${formatNumberWithCommas(state.totalTokens)}`);
+    if (state.tokenizerStatus === "proxy") parts.push("approx. tokenizer");
+    if (state.providerStepRate) parts.push("provider usage / step time");
+    if (uiConfig.showTotalTokens && (state.tokenizerStatus !== "unavailable" || state.providerReported)) {
+      parts.push(`tokens: ${formatNumberWithCommas(state.totalTokens)}${state.providerReported ? " reported" : ""}`);
     }
 
     if (uiConfig.showElapsed) {
@@ -114,6 +119,7 @@ export function createUIManager(
   }
 
   function formatAgentLine(agent: AgentDisplayState): string {
+    if (agent.tokenizerStatus === "unavailable") return `${agent.label} TPS unavailable (no model tokenizer)`;
     const segments: string[] = [];
 
     if (uiConfig.showInstant || uiConfig.showAverage) {
@@ -135,6 +141,7 @@ export function createUIManager(
     if (uiConfig.showElapsed) {
       segments.push(formatElapsedTime(agent.elapsedMs));
     }
+    if (agent.tokenizerStatus === "proxy") segments.push("approx. tokenizer");
     return `${agent.label} ${segments.join(" | ")}`.trim();
   }
 
@@ -147,13 +154,13 @@ export function createUIManager(
     const lines: string[] = [];
     
     // Only show primary line if main session has actual activity
-    const hasMainActivity = state.totalTokens > 0;
+    const hasMainActivity = state.totalTokens > 0 || state.tokenizerStatus === "unavailable";
     if (hasMainActivity) {
       lines.push(formatPrimaryLine(state));
     }
 
     const agentLines = (state.agents ?? [])
-      .filter((agent) => agent.totalTokens > 0)
+      .filter((agent) => agent.totalTokens > 0 || agent.tokenizerStatus === "unavailable")
       .map((agent) => formatAgentLine(agent));
 
     lines.push(...agentLines);
@@ -351,7 +358,8 @@ export function createUIManager(
       totalTokens: number,
       elapsedMs: number,
       agents?: AgentDisplayState[],
-      cache?: TokenCacheInfo
+      cache?: TokenCacheInfo,
+      tokenizerStatus?: TokenizerStatus
     ): void {
       pendingState = {
         instantTps,
@@ -359,6 +367,7 @@ export function createUIManager(
         totalTokens,
         elapsedMs,
         cache,
+        tokenizerStatus,
         agents: agents && agents.length > 0 ? agents : undefined,
       };
       scheduleFlush();
@@ -374,7 +383,8 @@ export function createUIManager(
       totalTokens: number,
       avgTps: number,
       elapsedMs: number,
-      cache?: TokenCacheInfo
+      cache?: TokenCacheInfo,
+      source?: DisplayTokenSource
     ): void {
       // The final figures supersede any live update still waiting on the throttle; showing
       // it first would only flash a stale reading, and a deferred one would replace these.
@@ -390,6 +400,7 @@ export function createUIManager(
         totalTokens,
         elapsedMs,
         cache,
+        ...source,
       };
 
       const formatted = formatDisplay(state);

@@ -84,5 +84,8 @@
     "ai",
     "tokens"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "oc-tokenizer": "1.0.7"
+  }
 }

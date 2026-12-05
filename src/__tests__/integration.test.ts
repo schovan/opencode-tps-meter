@@ -180,6 +180,8 @@ function createMessageUpdatedEvent(
         id: messageId,
         sessionID: sessionId,
         role: "assistant",
+        providerID: "openai",
+        modelID: "gpt-5",
         time: status === "complete" ? { created: now, completed: completedAt } : { created: now },
         tokens: { input: 0, output: 0 },
         finish: status === "complete" ? "stop" : undefined,
@@ -320,7 +322,7 @@ describe("OpenCode TPS Meter - Integration Tests", () => {
         log.includes(`Session ${sessionId} complete:`)
       );
       expect(finalStatsLog).toBeDefined();
-      expect(finalStatsLog).toContain("3 tokens");
+      expect(finalStatsLog).toContain("2 tokens");
       expect(finalStatsLog).not.toContain("10 tokens");
     });
 

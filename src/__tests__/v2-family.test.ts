@@ -1,3 +1,4 @@
+import { modelStep } from "./modelFixtures.js";
 /**
  * Multi-session footer aggregate tests.
  *
@@ -58,6 +59,7 @@ function textDelta(sessionID: string, delta: string, created?: number): V2Unknow
 function streamed(sessionID: string, text: string, created = Date.now()): V2UnknownEvent[] {
   const half = Math.ceil(text.length / 2);
   return [
+    modelStep(sessionID, `msg_${sessionID}`, created - 100),
     textDelta(sessionID, text.slice(0, half), created - 100),
     textDelta(sessionID, text.slice(half), created),
   ];

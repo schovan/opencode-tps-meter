@@ -24,6 +24,8 @@ async function build(): Promise<void> {
     "solid-js",
     "solid-js/web",
     "zod",
+    "oc-tokenizer",
+    "oc-tokenizer/encoding/*",
   ];
 
   // Build ESM output
