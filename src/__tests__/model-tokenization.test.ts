@@ -113,7 +113,10 @@ describe("model tokenization", () => {
 });
 
 describe("OpenCode 2 tokenized streams", () => {
-  const config = loadConfigSync({ initialDisplayDelayMs: 0, updateIntervalMs: 10 });
+  const config = loadConfigSync({
+    initialDisplayDelayMs: 0, updateIntervalMs: 10,
+    showInstant: true, showAverage: true, showTotalTokens: true, showElapsed: false, showCacheHit: false,
+  });
   const sessionID = "s";
   const assistantMessageID = "m";
   const ids = { sessionID, assistantMessageID };
@@ -171,7 +174,7 @@ describe("OpenCode 2 tokenized streams", () => {
       emit(meter, "session.reasoning.delta", now + 200, { ordinal: 0, delta: "おめでとう" });
       const approx = meter.getSnapshots().get(sessionID)!;
       expect(approx.totalTokens).toBe(14);
-      expect(formatMeterText(approx, config)).toContain("approx. tokenizer");
+      expect(approx.tokenizerStatus).toBe("proxy");
       emit(meter, "session.step.ended", now + 300, { finish: "stop", tokens: { output: 20 } });
 
       emit(meter, "session.step.started", now + 400, { model: localQwen });
@@ -180,8 +183,7 @@ describe("OpenCode 2 tokenized streams", () => {
       const reasoning = meter.getSnapshots().get(sessionID)!;
       expect(reasoning.tokenizerStatus).toBe("proxy");
       expect(reasoning.totalTokens).toBe(3);
-      expect(formatMeterText(reasoning, config)).toContain("10.0 TPS");
-      expect(formatMeterText(reasoning, config)).toContain("approx. tokenizer");
+      expect(formatMeterText(reasoning, config)).toBe("10.0 TPS · avg 10.0 · 3 tok");
 
       emit(meter, "session.reasoning.ended", now + 650, { ordinal: 0, text: "abcdefgh next step" });
       emit(meter, "session.text.delta", now + 700, { ordinal: 0, delta: "Hello" });
@@ -189,15 +191,14 @@ describe("OpenCode 2 tokenized streams", () => {
       await Bun.sleep(25);
       const answer = meter.getSnapshots().get(sessionID)!;
       expect(answer.totalTokens).toBe(5);
-      expect(formatMeterText(answer, config)).toContain("10.0 TPS");
-      expect(formatMeterText(answer, config)).toContain("approx. tokenizer");
+      expect(formatMeterText(answer, config)).toBe("10.0 TPS · avg 10.0 · 5 tok");
 
       emit(meter, "session.step.ended", now + 900, { finish: "stop", tokens: { output: 3, reasoning: 3 } });
       const reported = meter.getSnapshots().get(sessionID)!;
       expect(reported.totalTokens).toBe(6);
       expect(reported.avgTps).toBe(answer.avgTps);
       expect(reported.providerStepRate).toBe(false);
-      expect(formatMeterText(reported, config)).toContain("6 tok reported");
+      expect(formatMeterText(reported, config)).toBe("10.0 TPS · avg 10.0 · 6 tok");
 
       emit(meter, "session.step.started", now + 1000, { model: { providerID: "openai", id: "gpt-4" } });
       emit(meter, "session.text.delta", now + 1100, { ordinal: 0, delta: "お誕生日" });

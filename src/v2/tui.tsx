@@ -371,8 +371,6 @@ function MeterView(props: {
 }
 
 interface FamilyRow {
-  tokenizerStatus?: V2Snapshot["tokenizerStatus"];
-  providerStepRate?: boolean;
   id: string;
   label: string;
   isRoot: boolean;
@@ -473,8 +471,6 @@ function SidebarPanel(props: {
         running: data?.status(member.id) === "running",
         tps: snapshot ? (snapshot.active ? snapshot.instantTps : snapshot.avgTps) : 0,
         tokens: snapshot?.totalTokens ?? 0,
-        tokenizerStatus: snapshot?.tokenizerStatus,
-        providerStepRate: snapshot?.providerStepRate,
       };
     });
   });
@@ -498,11 +494,7 @@ function SidebarPanel(props: {
           {(row) => (
             <box flexDirection="row" flexShrink={0}>
               <text fg={row.running ? props.theme.text.default : props.theme.text.subdued}>
-                {`${row.isRoot ? ">" : " "} ${row.label} ${
-                  row.providerStepRate ? `${tps(row.tps)} step avg` :
-                  row.tokenizerStatus === "unavailable" ? "tokenizer load error" :
-                  `${row.tokenizerStatus === "proxy" ? "~" : ""}${tps(row.tps)} t/s ${row.tokens} tok`
-                }`}
+                {`${row.isRoot ? ">" : " "} ${row.label} ${tps(row.tps)} t/s ${row.tokens} tok`}
               </text>
             </box>
           )}
@@ -519,7 +511,6 @@ function SidebarPanel(props: {
  * possible because of `ctx.storage.store`.
  */
 function DashboardPage(props: {
-  config: Config;
   ctx: V2TuiContext;
   ledger: V2Ledger;
   theme: V2ResolvedTheme;
@@ -577,7 +568,7 @@ function DashboardPage(props: {
           <For each={live()}>
             {(s) => (
               <text fg={props.theme.text.default}>
-                {`  ${s.modelKey}  ${formatMeterText(s, props.config)}`}
+                {`  ${s.modelKey}  ${tps(s.instantTps)} t/s  avg ${tps(s.avgTps)}  ${s.totalTokens} tok`}
               </text>
             )}
           </For>
@@ -613,7 +604,6 @@ function DashboardPage(props: {
  * `app` slot is the pattern the host's own built-in plugins use for exactly this.
  */
 function CommandLayer(props: {
-  config: Config;
   ctx: V2TuiContext;
   mode: () => DisplayMode;
   setMode: (next: DisplayMode) => void;
@@ -628,10 +618,18 @@ function CommandLayer(props: {
     }
     return entries
       .map((s) => {
-        const parts = [formatMeterText(s, props.config)];
+        const parts = [`${tps(s.active ? s.instantTps : s.avgTps)} TPS`, `${s.totalTokens} tok`];
         if (s.toolMs > 0) parts.push(`tools ${ms(s.toolMs)}`);
         if (s.ttftMs > 0) parts.push(`ttft ${ms(s.ttftMs)}`);
         if (s.overheadTokens > 0) parts.push(`+${s.overheadTokens} overhead`);
+        const cache = formatCacheHit(s);
+        if (cache !== null) {
+          parts.push(`cache ${cache}`);
+        }
+        const sessionCache = formatSessionCacheHit(s);
+        if (sessionCache !== null) {
+          parts.push(`session cache ${sessionCache}`);
+        }
         return parts.join(" · ");
       })
       .join(" | ");
@@ -851,7 +849,6 @@ export function setupTui(ctx: V2TuiContext): V2Cleanup | void {
         name: DASHBOARD_ROUTE,
         render: () => (
           <DashboardPage
-            config={config}
             ctx={ctx}
             ledger={ledger}
             theme={theme}
@@ -870,7 +867,6 @@ export function setupTui(ctx: V2TuiContext): V2Cleanup | void {
         append: "app",
         render: () => (
           <CommandLayer
-            config={config}
             ctx={ctx}
             mode={mode}
             setMode={setMode}

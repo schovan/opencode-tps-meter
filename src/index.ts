@@ -19,7 +19,7 @@ import type {
 import { agentNameFromMessage } from "./agentName.js";
 import { createTracker, settledTokenReading } from "./tracker.js";
 import { createUIManager } from "./ui.js";
-import { resolveModelTokenizer, type ModelTokenizer, type TokenizerStatus } from "./modelTokenizer.js";
+import { resolveModelTokenizer, type ModelTokenizer } from "./modelTokenizer.js";
 import { countPartTokens, type PartCounter } from "./streamCounter.js";
 import { loadConfigSync, defaultConfig } from "./config.js";
 import { setupAuto as setupV2 } from "./v2/dispatch.js";
@@ -204,7 +204,6 @@ function TpsMeterPlugin(
     label: string;
     firstTokenAt: number | null;
     lastUpdated: number;
-    tokenizerStatus?: TokenizerStatus;
     /** Agent metadata - may not be populated for cross-session agents */
     agent?: AgentIdentity;
     agentId?: string;
@@ -213,7 +212,6 @@ function TpsMeterPlugin(
 
   interface SessionTrackingState {
     aggregate: TrackerInstance;
-    tokenizerStatus?: TokenizerStatus;
     aggregateFirstTokenAt: number | null;
     messageTrackers: Map<string, MessageTrackerState>;
   }
@@ -368,14 +366,12 @@ function TpsMeterPlugin(
    * primary has no measurable rate yet, so the caller can fall back to agent lines alone.
    */
   function showPrimaryLine(agents: AgentDisplayState[]): boolean {
-    const session = primarySessionId ? sessionTrackers.get(primarySessionId) : undefined;
-    const primary = session?.aggregate;
-    const status = session?.tokenizerStatus;
-    if (!primary || (!primary.isRateReady() && status !== "unavailable")) {
+    const primary = primarySessionId ? sessionTrackers.get(primarySessionId)?.aggregate : undefined;
+    if (!primary?.isRateReady()) {
       return false;
     }
     const liveTps = primary.getSmoothedTPS();
-    if (status !== "unavailable" && liveTps < resolvedConfig.minVisibleTPS) {
+    if (liveTps < resolvedConfig.minVisibleTPS) {
       return false;
     }
     ui.updateDisplay(
@@ -383,9 +379,7 @@ function TpsMeterPlugin(
       primary.getAverageTPS(),
       primary.getTotalTokens(),
       primary.getElapsedMs(),
-      agents,
-      undefined,
-      status
+      agents
     );
     return true;
   }
@@ -434,7 +428,6 @@ function TpsMeterPlugin(
           avgTps: trackerState.tracker.getAverageTPS(),
           totalTokens: trackerState.tracker.getTotalTokens(),
           elapsedMs: now - trackerState.firstTokenAt,
-          tokenizerStatus: trackerState.tokenizerStatus,
         });
       }
     }
@@ -624,19 +617,17 @@ function handleMessagePartUpdated(event: MessageEvent): void {
   }
 
   const model = messageModels.get(messageId) ?? resolveModelTokenizer(undefined, undefined);
+  if (!model) return;
+
+  const parts = partTextCache.get(sessionId) ?? new Map<string, PartCounter>();
+  partTextCache.set(sessionId, parts);
+  const tokenCount = countPartTokens(
+    parts, `${messageId}:${partId ?? "delta"}`, model, delta, !!part && !event.properties.delta
+  );
+  if (tokenCount === undefined) return;
+
   const sessionState = getOrCreateSessionState(sessionId);
   const messageTracker = getOrCreateMessageTrackerState(sessionId, messageId);
-  messageTracker.tokenizerStatus = model?.status ?? "unavailable";
-  sessionState.tokenizerStatus = messageTracker.tokenizerStatus;
-  let tokenCount: number | undefined = 0;
-  if (model) {
-    const parts = partTextCache.get(sessionId) ?? new Map<string, PartCounter>();
-    partTextCache.set(sessionId, parts);
-    tokenCount = countPartTokens(
-      parts, `${messageId}:${partId ?? "delta"}`, model, delta, !!part && !event.properties.delta
-    );
-  }
-  if (tokenCount === undefined) return;
 
   const now = Date.now();
   cleanupStaleMessages(now);
@@ -751,7 +742,7 @@ function handleMessagePartUpdated(event: MessageEvent): void {
             read: info.tokens?.cache?.read ?? 0,
             write: info.tokens?.cache?.write ?? 0,
             input: info.tokens?.input ?? 0,
-          }, { ...reading, tokenizerStatus: model?.status });
+          });
 
           logger.info(
             `[TpsMeter] Session ${sessionId} complete: ${totalTokens} tokens in ${(elapsedMs / 1000).toFixed(1)}s (avg ${avgTps.toFixed(1)} TPS)`

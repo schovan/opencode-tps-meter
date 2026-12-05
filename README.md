@@ -376,17 +376,13 @@ Tracker, tokenizer, and UI helper modules are internal implementation details an
 
 ---
 
-## Model coverage and reading labels
+## Model coverage
 
 The meter uses the provider and model ID from each assistant step to select an encoding from [oc-tokenizer 1.0.7](https://github.com/sekedus/oc-tokenizer/tree/697b0e9). It runs locally on the output OpenCode delivers.
 
-| Reading | When it appears |
-|---|---|
-| `TPS` | The model has a known encoding. Selected OpenAI families use `o200k_base` or `cl100k_base`, including recognized IDs on routes such as OpenCode, GitHub Copilot, OpenRouter, and the OpenAI API. [OpenAI's encoding map](https://github.com/openai/tiktoken/blob/main/tiktoken/model.py) |
-| `approx. tokenizer` or `~` | Uses the model's proxy mapping from oc-tokenizer's registry, or the `o200k_base` fallback for an unmapped model. |
-| `TPS paused (tokenizer load error)` | The installed tokenizer failed to load every available vocabulary. |
-| `provider usage / step time` | A settled step has provider usage and step timing but no local count. This is a whole-step average. |
-| `tok reported` | The total uses provider-reported output plus reasoning usage. This total can include hidden reasoning. |
+Known OpenAI models use `o200k_base` or `cl100k_base`. Other models use a registry proxy when available, with `o200k_base` as the general fallback. Counts from a substitute vocabulary are approximate. [OpenAI's encoding map](https://github.com/openai/tiktoken/blob/main/tiktoken/model.py)
+
+The footer keeps the original compact format. Live TPS and token totals come from the streamed content. When a step finishes, its total uses provider-reported output and reasoning when available, which can include hidden reasoning. A step with provider usage and timing but no local count can show usage divided by the whole step duration.
 
 Local aliases such as `llama-cpp/Qwen4-35B-A3B-UD-IQ4_XS` automatically receive `o200k_base`. Of the four encodings shipped by oc-tokenizer, it had the lowest overall token-count error in a 26-sample comparison against the Qwen4 reference, covering reasoning, English answers, code, Chinese, and multilingual text. [Qwen4 reference tokenizer](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c/README-tokenizer.md)
 
@@ -539,7 +535,7 @@ and file parts are excluded. The measured rate can still vary when providers buf
 
 ### Different local and provider counts
 
-Compare the meter's source labels before comparing counts. A proxy vocabulary, tool framing, or hidden reasoning can change the total. The live rate uses the text received by OpenCode.
+A proxy vocabulary, tool framing, or hidden reasoning can make local counts differ from provider usage. The live rate uses the text received by OpenCode.
 
 ### High CPU Usage
 

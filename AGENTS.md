@@ -183,7 +183,7 @@ Never import `src/ui.ts` or `src/types.ts` event types from v2 code — those ar
 
 Use the active model's encoding for the accumulated content of each part. A BPE merge can
 decrease the token total, so forward signed changes to the tracker. Use the same timestamp
-path for text, reasoning, and tool arguments. Label registry proxies and the `o200k_base` fallback as approximate.
+path for text, reasoning, and tool arguments. Describe proxy and fallback accuracy in the documentation. Keep tokenizer details out of the meter text.
 
 ### Event Flow (v1)
 1. `message.part.updated` → Count delta tokens → Update tracker → Throttled UI update
@@ -239,7 +239,7 @@ from event `created` or v1's `info.time.completed`, which a remote service can s
    meter never saw. Dividing it by the ~10ms before the first publish produced 15,900 TPS.
 3. Nothing publishes until `tracker.isRateReady()` (>= `MIN_RATE_SPAN_MS` of generation).
 4. Keep provider totals and the locally observed rate separate. A short single-chunk step
-   can use its whole duration. Label a whole-step rate computed from provider usage.
+   can use its whole duration. Mark provider-derived rates in the snapshot metadata.
 5. Tool execution runs between steps, never inside a step's window, so it is never subtracted
    from a rate (`generationTps` equals the step average; `toolMs` is reported on its own).
 6. The ledger (`ledger.v2` store key) gets `generationMs` implied by the displayed rate, so its

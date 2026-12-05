@@ -1,5 +1,3 @@
-import type { TokenizerStatus } from "./modelTokenizer.js";
-
 /**
  * Type definitions for OpenCode TPS Meter Plugin
  *
@@ -309,7 +307,7 @@ export interface TokenCounter {
  *
  * @interface DisplayState
  */
-export interface DisplayState extends DisplayTokenSource {
+export interface DisplayState {
   /** Instantaneous TPS value */
   instantTps: number;
   /** Average TPS value */
@@ -344,7 +342,6 @@ export interface TokenCacheInfo {
  * Display data for an individual agent/subagent stream
  */
 export interface AgentDisplayState {
-  tokenizerStatus?: TokenizerStatus;
   /** Unique identifier (message ID or agent ID) */
   id: string;
   /** Label describing the agent/subagent */
@@ -426,12 +423,6 @@ export interface TPSTracker {
  *
  * @interface UIManager
  */
-export interface DisplayTokenSource {
-  tokenizerStatus?: TokenizerStatus;
-  providerStepRate?: boolean;
-  providerReported?: boolean;
-}
-
 export interface UIManager {
   /** Updates the display with current TPS statistics */
   updateDisplay(
@@ -440,16 +431,14 @@ export interface UIManager {
     totalTokens: number,
     elapsedMs: number,
     agents?: AgentDisplayState[],
-    cache?: TokenCacheInfo,
-    tokenizerStatus?: TokenizerStatus
+    cache?: TokenCacheInfo
   ): void;
   /** Displays final statistics immediately */
   showFinalStats(
     totalTokens: number,
     avgTps: number,
     elapsedMs: number,
-    cache?: TokenCacheInfo,
-    source?: DisplayTokenSource
+    cache?: TokenCacheInfo
   ): void;
   /** Clears the display and cleans up resources */
   clear(): void;

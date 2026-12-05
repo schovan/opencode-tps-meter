@@ -2,7 +2,7 @@ import type { TuiPlugin, TuiPluginApi, TuiPluginModule } from "@opencode-ai/plug
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { agentNameFromMessage } from "./agentName.js";
 import { createTracker, settledTokenReading } from "./tracker.js";
-import { resolveModelTokenizer, type ModelTokenizer, type TokenizerStatus } from "./modelTokenizer.js";
+import { resolveModelTokenizer, type ModelTokenizer } from "./modelTokenizer.js";
 import { countPartTokens, type PartCounter } from "./streamCounter.js";
 import { defaultConfig, loadConfigSync } from "./config.js";
 import {
@@ -40,7 +40,6 @@ interface SessionState {
    * A reasoning part produced tokens this step. When none did, provider-reported reasoning
    * was generated out of sight and must not be compared with what streamed.
    */
-  tokenizerStatus?: TokenizerStatus;
   /** Prompt cache accounting for the current turn, from the latest message.updated. */
   cacheReadTokens: number;
   cacheWriteTokens: number;
@@ -48,9 +47,6 @@ interface SessionState {
 }
 
 interface TuiSnapshot {
-  tokenizerStatus?: TokenizerStatus;
-  providerStepRate?: boolean;
-  providerReported?: boolean;
   sessionId: string;
   instantTps: number;
   avgTps: number;
@@ -461,7 +457,7 @@ const tui: TuiPlugin = async (api) => {
     // Nothing goes on screen until a rate is measurable: a figure computed over a few
     // milliseconds is noise, and it is exactly what produced five-digit readings.
     const totalTokens = state.tracker.getTotalTokens();
-    if (state.tokenizerStatus !== "unavailable" && !state.tracker.isRateReady()) {
+    if (!state.tracker.isRateReady()) {
       return;
     }
 
@@ -474,7 +470,6 @@ const tui: TuiPlugin = async (api) => {
       totalTokens,
       elapsedMs: state.tracker.getElapsedMs(),
       active,
-      tokenizerStatus: state.tokenizerStatus,
       cacheReadTokens: state.cacheReadTokens,
       cacheWriteTokens: state.cacheWriteTokens,
       inputTokens: state.inputTokens,
@@ -562,9 +557,6 @@ const tui: TuiPlugin = async (api) => {
       totalTokens,
       elapsedMs,
       active: false,
-      tokenizerStatus: state?.tokenizerStatus,
-      providerStepRate: reading.providerStepRate,
-      providerReported: reading.providerReported,
       cacheReadTokens: state?.cacheReadTokens ?? 0,
       cacheWriteTokens: state?.cacheWriteTokens ?? 0,
       inputTokens: state?.inputTokens ?? 0,
@@ -657,15 +649,7 @@ const tui: TuiPlugin = async (api) => {
   ): void {
     if (!text || messageRoles.get(sessionId)?.get(messageId) !== "assistant") return;
     const model = messageModels.get(messageId) ?? resolveModelTokenizer(undefined, undefined);
-    const state = getSessionState(sessionId);
-    if (!model) {
-      if (state.tokenizerStatus !== "unavailable") {
-        state.tokenizerStatus = "unavailable";
-        publish(sessionId, true);
-      }
-      return;
-    }
-    state.tokenizerStatus = model.status;
+    if (!model) return;
     const count = countPartTokens(getPartTextCache(sessionId), `${messageId}:${partId}`, model, text, snapshot);
     if (count !== undefined) recordTokenCount(sessionId, count);
   }

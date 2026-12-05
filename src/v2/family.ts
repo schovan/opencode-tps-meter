@@ -8,7 +8,6 @@
  * @module v2/family
  */
 
-import type { TokenizerStatus } from "../modelTokenizer.js";
 import { DEFAULT_ROLLING_WINDOW_MS } from "../constants.js";
 
 /**
@@ -21,8 +20,6 @@ export interface FamilyReading {
   readonly instantTps: number;
   readonly avgTps: number;
   readonly active: boolean;
-  readonly tokenizerStatus?: TokenizerStatus;
-  readonly providerStepRate?: boolean;
   /**
    * LOCAL-clock time of the most recent token — the consumer's own `Date.now()`, never the
    * host event clock. It is compared against the caller's `now`, and the host clock can be
@@ -65,8 +62,6 @@ export interface AgentMeterEntry {
   readonly instantTps: number;
   /** Producing tokens right now (see isGenerating). Only these entries count toward Σ. */
   readonly generating: boolean;
-  readonly tokenizerStatus?: TokenizerStatus;
-  readonly providerStepRate?: boolean;
 }
 
 /** Short fallback identifier when no agent name is available. Same convention as the sidebar. */
@@ -85,7 +80,7 @@ export function shortSessionLabel(sessionID: string): string {
  * meter's own definition, an instantaneous rate of zero, so recency is what decides.
  */
 export function isGenerating(reading: FamilyReading, now: number, windowMs: number): boolean {
-  return reading.tokenizerStatus !== "unavailable" && reading.active && now - reading.lastActivityAt <= windowMs;
+  return reading.active && now - reading.lastActivityAt <= windowMs;
 }
 
 /** Calls a host-supplied resolver; beta-API drift must degrade the footer, never break it. */
@@ -163,8 +158,6 @@ export function collectMeterEntries(options: {
       tps: generating ? snapshot.instantTps : snapshot.avgTps,
       instantTps: snapshot.instantTps,
       generating,
-      ...(snapshot.tokenizerStatus && { tokenizerStatus: snapshot.tokenizerStatus }),
-      ...(snapshot.providerStepRate && { providerStepRate: true }),
     });
   }
 
@@ -241,12 +234,7 @@ function generatingTotals(entries: readonly AgentMeterEntry[]): { sum: number; c
 export function formatAggregateLine(entries: readonly AgentMeterEntry[]): string {
   const { sum } = generatingTotals(entries);
   const shown = entries.slice(0, MAX_METER_ENTRIES);
-  const parts = shown.map((entry) => {
-    if (entry.providerStepRate) return `${entry.label} ${Math.round(entry.tps)} (step avg)`;
-    if (entry.tokenizerStatus === "unavailable") return `${entry.label} tokenizer load error`;
-    const prefix = entry.tokenizerStatus === "proxy" ? "~" : "";
-    return `${entry.label} ${prefix}${Math.round(entry.tps)}`;
-  });
+  const parts = shown.map((entry) => `${entry.label} ${Math.round(entry.tps)}`);
   const overflow = entries.length - shown.length;
   if (overflow > 0) {
     parts.push(`+${overflow}`);

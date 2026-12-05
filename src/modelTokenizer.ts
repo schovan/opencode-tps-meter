@@ -2,11 +2,11 @@ import { createRequire } from "node:module";
 import { Tokenizer, models, type Encoding } from "oc-tokenizer";
 
 type EncodingName = (typeof models)[keyof typeof models]["encoding"];
-export type TokenizerStatus = "model" | "proxy" | "unavailable";
+export type TokenizerStatus = "model" | "proxy";
 
 export interface ModelTokenizer {
   readonly encoding: EncodingName;
-  readonly status: "model" | "proxy";
+  readonly status: TokenizerStatus;
   count(text: string): number;
 }
 

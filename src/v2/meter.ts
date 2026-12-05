@@ -197,7 +197,6 @@ interface SessionState {
   lastTokenWallAt: number | null;
   lastPublishedAt: number;
   tokenizer?: ModelTokenizer;
-  showedUnavailable: boolean;
   /** Prompt cache accounting from the latest step, for display.
    *
    * `input` here is OpenCode's `tokens.input`, which EXCLUDES cache reads and writes, so
@@ -396,7 +395,6 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       lastPublishedWallAt: 0,
       firstTokenWallAt: null,
       dirty: false,
-      showedUnavailable: false,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       inputTokens: 0,
@@ -527,7 +525,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       generationTps: avgTps,
       modelKey: attribution.key,
       agent: attribution.agent,
-      tokenizerStatus: state?.tokenizer?.status ?? (state?.showedUnavailable ? "unavailable" as const : undefined),
+      tokenizerStatus: state?.tokenizer?.status,
       interrupted: turn.interrupted,
     };
   }
@@ -541,7 +539,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     // Nothing goes on screen until a rate is measurable: a figure computed over a few
     // milliseconds is noise, and it is exactly what produced five-digit readings.
     const totalTokens = state.tracker.getTotalTokens();
-    if (state.tokenizer && !state.tracker.isRateReady()) {
+    if (!state.tracker.isRateReady()) {
       return;
     }
 
@@ -764,15 +762,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     metrics.onFirstToken(sessionID, at);
     const state = getSessionState(sessionID);
     const tokenizer = state.tokenizer ??= resolveModelTokenizer(undefined, undefined);
-    if (!tokenizer) {
-      if (!state.showedUnavailable) {
-        state.showedUnavailable = true;
-        state.lastTokenWallAt = Date.now();
-        if (!sessionSpawnAt.has(sessionID)) sessionSpawnAt.set(sessionID, at);
-        publish(sessionID, true, at);
-      }
-      return;
-    }
+    if (!tokenizer) return;
     const cache = getStreamCache(sessionID);
     let counter = cache.get(key);
     if (!counter) {
