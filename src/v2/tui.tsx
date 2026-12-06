@@ -626,7 +626,7 @@ function CommandLayer(props: {
         if (s.toolMs > 0) parts.push(`tools ${ms(s.toolMs)}`);
         if (s.ttftMs > 0) parts.push(`ttft ${ms(s.ttftMs)}`);
         if (s.overheadTokens > 0) parts.push(`+${s.overheadTokens} overhead`);
-        if (s.tokenizer) parts.push(`tokenizer ${s.tokenizer}`);
+        if (s.tokenizer) parts.push(s.tokenizer);
         return parts.join(" · ");
       })
       .join(" | ");

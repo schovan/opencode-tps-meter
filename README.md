@@ -14,7 +14,7 @@
 </div>
 
 ```
-92.4 TPS · avg 78.1 · 1,842 tok · tokenizer llama.cpp
+92.4 TPS · avg 78.1 · 1,842 tok · llama.cpp
 ```
 
 A live tokens-per-second meter plugin for OpenCode. Track AI token throughput in real-time with a configurable rolling window display. Only tracks **assistant role** messages — user and system messages are automatically excluded from metrics. File parts are also excluded from token counting.
@@ -301,13 +301,13 @@ first token.
 While output streams, the leading figure is the live rate:
 
 ```
-92.4 TPS · avg 78.1 · 1,842 tok · tokenizer o200k_base
+92.4 TPS · avg 78.1 · 1,842 tok · o200k_base
 ```
 
 Once the step settles the leading figure shows the step's average.
 
 ```
-78.1 TPS · avg 78.1 · 1,842 tok · tokenizer o200k_base
+78.1 TPS · avg 78.1 · 1,842 tok · o200k_base
 ```
 
 `showElapsed: true` adds ` · 00:23`, and `showTtft: true` (v2) adds ` · ttft 1.2s`. On v2,
@@ -324,7 +324,7 @@ TPS Σ 318 | main 63 | explore(9B5c) 91 | explore(A1dF) 86 | general 78 | +2
 ### Toast (v1, opt-in with `toastFallback`)
 
 ```
-TPS: 92.4 (avg 78.1) | tokens: 1,842 | 00:23 | tokenizer o200k_base
+TPS: 92.4 (avg 78.1) | tokens: 1,842 | 00:23 | o200k_base
 ```
 
 Each active subagent gets its own line below it.
@@ -360,7 +360,7 @@ Known OpenAI models use `o200k_base` or `cl100k_base`. Other models use a regist
 
 The compact footer shows the selected tokenizer during and after streaming. For locally tokenized output, the live total comes from the stream and the settled total uses provider-reported output and reasoning when available. That total can include hidden reasoning. A step with provider usage and timing but no local count can show usage divided by the whole step duration.
 
-On OpenCode 2, the `llama-cpp` and `llamacpp` providers use llama.cpp's generated-token counts and decode time when the server returns them. The plugin requests `timings_per_token` on streamed chat completions. Those counts cover both thinking and answer tokens while excluding prompt processing from the TPS calculation. The footer shows `tokenizer llama.cpp` once a timing sample arrives. [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+On OpenCode 2, the `llama-cpp` and `llamacpp` providers use llama.cpp's generated-token counts and decode time when the server returns them. The plugin requests `timings_per_token` on streamed chat completions. Those counts cover both thinking and answer tokens while excluding prompt processing from the TPS calculation. The footer shows `llama.cpp` once a timing sample arrives. [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
 
 When native timings are unavailable, Qwen4 aliases such as `Qwen4-35B-A3B-UD-IQ4_XS` use `o200k_base`. Of the four encodings shipped by oc-tokenizer, it had the lowest overall token-count error in a 26-sample comparison against the Qwen4 reference, covering reasoning, English answers, code, Chinese, and multilingual text. [Qwen4 reference tokenizer](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c/README-tokenizer.md)
 
@@ -432,7 +432,7 @@ Tool results, snapshots, patches and file contents are ignored: they are not tok
 
 ### How the Rate Is Measured
 
-When the footer shows `tokenizer llama.cpp`, the meter uses the inference server's decode timing. With a local encoding such as `o200k_base`, the rates describe **output observed by OpenCode**. Provider buffering, host batching, network delays, reasoning summaries, and hidden reasoning all affect what the plugin sees. OpenCode v2 typically buffers deltas for about 100 ms. The meter distributes each locally counted change across the interval between arrivals.
+When the footer shows `llama.cpp`, the meter uses the inference server's decode timing. With a local encoding such as `o200k_base`, the rates describe **output observed by OpenCode**. Provider buffering, host batching, network delays, reasoning summaries, and hidden reasoning all affect what the plugin sees. OpenCode v2 typically buffers deltas for about 100 ms. The meter distributes each locally counted change across the interval between arrivals.
 
 - **The opening chunk counts toward the total but never toward a rate.** It was generated over an
   interval the meter never saw (time to first token included). Dividing it by the few milliseconds

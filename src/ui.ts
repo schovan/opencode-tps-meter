@@ -90,7 +90,7 @@ export function createUIManager(
     }
 
     if (state.tokenizer) {
-      parts.push(`tokenizer ${state.tokenizer}`);
+      parts.push(state.tokenizer);
     }
 
     return parts.length > 0 ? parts.join(" | ") : "TPS meter";
@@ -119,7 +119,7 @@ export function createUIManager(
       segments.push(formatElapsedTime(agent.elapsedMs));
     }
     if (agent.tokenizer) {
-      segments.push(`tokenizer ${agent.tokenizer}`);
+      segments.push(agent.tokenizer);
     }
     return `${agent.label} ${segments.join(" | ")}`.trim();
   }

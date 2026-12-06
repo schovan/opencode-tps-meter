@@ -21,12 +21,12 @@ describe("formatMeterText", () => {
 
   it("shows the selected tokenizer on live and settled readings even when cache usage is present", () => {
     expect(formatMeterText({ ...reading, tokenizer: "llama.cpp" }, config))
-      .toBe("50.0 TPS · avg 40.0 · 80 tok · tokenizer llama.cpp");
+      .toBe("50.0 TPS · avg 40.0 · 80 tok · llama.cpp");
     expect(formatMeterText({ ...reading, active: false, tokenizer: "o200k_base" }, config))
-      .toBe("40.0 TPS · avg 40.0 · 80 tok · tokenizer o200k_base");
+      .toBe("40.0 TPS · avg 40.0 · 80 tok · o200k_base");
   });
 
-  it("omits the tokenizer label when no tokenizer was selected", () => {
+  it("omits the tokenizer name when no tokenizer was selected", () => {
     expect(formatMeterText(reading, config)).toBe("50.0 TPS · avg 40.0 · 80 tok");
   });
 });

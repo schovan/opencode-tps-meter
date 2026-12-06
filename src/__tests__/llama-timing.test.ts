@@ -140,7 +140,7 @@ describe("llama.cpp native TPS", () => {
       expect(settled?.avgTps).toBe(40);
       expect(settled?.elapsedMs).toBe(2000);
       expect(settled?.cacheReadTokens).toBe(910);
-      expect(formatMeterText(settled!, config)).toBe("40.0 TPS · avg 40.0 · 80 tok · tokenizer llama.cpp");
+      expect(formatMeterText(settled!, config)).toBe("40.0 TPS · avg 40.0 · 80 tok · llama.cpp");
 
       emit("session.step.started", 2200, { model, started: now + 2100 });
       timing(2220, 999, 3000, true); // late sample from the previous request

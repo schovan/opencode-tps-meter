@@ -68,7 +68,7 @@ export function formatMeterText(reading: MeterReading, config: Config): string {
     parts.push(formatElapsedTime(reading.elapsedMs));
   }
   if (reading.tokenizer) {
-    parts.push(`tokenizer ${reading.tokenizer}`);
+    parts.push(reading.tokenizer);
   }
 
   return parts.length > 0 ? parts.join(" · ") : "TPS meter";
