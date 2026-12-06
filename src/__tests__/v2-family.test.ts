@@ -769,7 +769,7 @@ describe("v2 footer slot", () => {
     await delay(60);
 
     const frame = (await footer.render("root")).frame();
-    expect(frame).toMatch(/TPS Σ \d+ \| explore \d+ \| general \d+/);
+    expect(frame.trim()).toMatch(/TPS Σ \d+ \| explore \d+ \| general \d+ ·$/);
   });
 
   it("colours the aggregate by its own state, not by the waiting root", async () => {

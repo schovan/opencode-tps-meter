@@ -1658,7 +1658,7 @@ describe("v2 optional surfaces", () => {
       height: 5,
     });
     await setup.flush();
-    expect(setup.captureCharFrame()).toContain("ttft 250ms");
+    expect(setup.captureCharFrame().trim()).toEndWith("ttft 250ms ·");
 
     await (cleanup as unknown as () => void | Promise<void>)?.();
   });
