@@ -183,7 +183,7 @@ describe("OpenCode 2 tokenized streams", () => {
       const reasoning = meter.getSnapshots().get(sessionID)!;
       expect(reasoning.tokenizerStatus).toBe("proxy");
       expect(reasoning.totalTokens).toBe(3);
-      expect(formatMeterText(reasoning, config)).toBe("10.0 TPS · avg 10.0 · 3 tok");
+      expect(formatMeterText(reasoning, config)).toBe("10.0 TPS · avg 10.0 · 3 tok · tokenizer o200k_base");
 
       emit(meter, "session.reasoning.ended", now + 650, { ordinal: 0, text: "abcdefgh next step" });
       emit(meter, "session.text.delta", now + 700, { ordinal: 0, delta: "Hello" });
@@ -191,14 +191,14 @@ describe("OpenCode 2 tokenized streams", () => {
       await Bun.sleep(25);
       const answer = meter.getSnapshots().get(sessionID)!;
       expect(answer.totalTokens).toBe(5);
-      expect(formatMeterText(answer, config)).toBe("10.0 TPS · avg 10.0 · 5 tok");
+      expect(formatMeterText(answer, config)).toBe("10.0 TPS · avg 10.0 · 5 tok · tokenizer o200k_base");
 
       emit(meter, "session.step.ended", now + 900, { finish: "stop", tokens: { output: 3, reasoning: 3 } });
       const reported = meter.getSnapshots().get(sessionID)!;
       expect(reported.totalTokens).toBe(6);
       expect(reported.avgTps).toBe(answer.avgTps);
       expect(reported.providerStepRate).toBe(false);
-      expect(formatMeterText(reported, config)).toBe("10.0 TPS · avg 10.0 · 6 tok");
+      expect(formatMeterText(reported, config)).toBe("10.0 TPS · avg 10.0 · 6 tok · tokenizer o200k_base");
 
       emit(meter, "session.step.started", now + 1000, { model: { providerID: "openai", id: "gpt-4" } });
       emit(meter, "session.text.delta", now + 1100, { ordinal: 0, delta: "お誕生日" });

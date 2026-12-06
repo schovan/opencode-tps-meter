@@ -14,6 +14,7 @@
  * @module v2/types
  */
 
+import type { LLAMA_TIMING_EVENT, LlamaTiming, llamaTimingRpc } from "./llamaTiming.js";
 import type { RGBA } from "@opentui/core";
 
 /** Workspace/directory a v2 event originated from. */
@@ -83,6 +84,9 @@ export type V2SessionContentEnded = V2Envelope<
   { sessionID: string; assistantMessageID: string; ordinal: number; text: string }
 >;
 
+/** Native llama.cpp decode counters routed from the server plugin. */
+export type V2LlamaTimingEvent = V2Envelope<typeof LLAMA_TIMING_EVENT, LlamaTiming>;
+
 /** A model step finished. Replaces v1 `message.updated` with `info.time.completed`. */
 export type V2SessionStepEnded = V2Envelope<
   "session.step.ended",
@@ -113,6 +117,7 @@ export type V2MeterEvent =
   | V2SessionTextDelta
   | V2SessionReasoningDelta
   | V2SessionContentEnded
+  | V2LlamaTimingEvent
   | V2SessionStepEnded
   | V2SessionUsageUpdated
   | V2SessionIdle;
@@ -146,6 +151,11 @@ export interface V2ServerContext {
       requestOptions?: { signal?: AbortSignal }
     ) => AsyncIterable<V2UnknownEvent>;
   };
+  readonly rpc?: {
+    readonly register: (
+      definition: typeof llamaTimingRpc, handlers: Record<string, never>
+    ) => Promise<{ events: { emit(name: "llamaTiming", data: LlamaTiming): Promise<void> } }>;
+  };
   /**
    * Provider-dispatch hooks. `http.response` fires when response HEADERS arrive, which is
    * the only place a true wire-level time-to-first-byte can be measured — it sits below the
@@ -163,10 +173,10 @@ export interface V2ServerContext {
 export interface V2HttpHookInput {
   readonly sessionID?: string;
   readonly providerID?: string;
-  /** Present on http.request. Body is a one-shot stream: never read it here. */
-  readonly request?: unknown;
-  /** Present on http.response. Body is a one-shot stream: never read it here. */
-  readonly response?: unknown;
+  readonly model?: V2ModelRef;
+  readonly kind?: string;
+  request?: Request;
+  response?: Response;
 }
 
 /** Cleanup returned from a v2 `setup` function. */

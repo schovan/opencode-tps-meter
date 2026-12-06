@@ -213,6 +213,7 @@ function TpsMeterPlugin(
   interface SessionTrackingState {
     aggregate: TrackerInstance;
     aggregateFirstTokenAt: number | null;
+    tokenizer?: string;
     messageTrackers: Map<string, MessageTrackerState>;
   }
 
@@ -366,7 +367,8 @@ function TpsMeterPlugin(
    * primary has no measurable rate yet, so the caller can fall back to agent lines alone.
    */
   function showPrimaryLine(agents: AgentDisplayState[]): boolean {
-    const primary = primarySessionId ? sessionTrackers.get(primarySessionId)?.aggregate : undefined;
+    const state = primarySessionId ? sessionTrackers.get(primarySessionId) : undefined;
+    const primary = state?.aggregate;
     if (!primary?.isRateReady()) {
       return false;
     }
@@ -379,7 +381,8 @@ function TpsMeterPlugin(
       primary.getAverageTPS(),
       primary.getTotalTokens(),
       primary.getElapsedMs(),
-      agents
+      agents,
+      state?.tokenizer
     );
     return true;
   }
@@ -428,6 +431,7 @@ function TpsMeterPlugin(
           avgTps: trackerState.tracker.getAverageTPS(),
           totalTokens: trackerState.tracker.getTotalTokens(),
           elapsedMs: now - trackerState.firstTokenAt,
+          tokenizer: messageModels.get(trackerState.messageId)?.encoding,
         });
       }
     }
@@ -627,6 +631,7 @@ function handleMessagePartUpdated(event: MessageEvent): void {
   if (tokenCount === undefined) return;
 
   const sessionState = getOrCreateSessionState(sessionId);
+  sessionState.tokenizer = model.encoding;
   const messageTracker = getOrCreateMessageTrackerState(sessionId, messageId);
 
   const now = Date.now();
@@ -738,11 +743,7 @@ function handleMessagePartUpdated(event: MessageEvent): void {
 
         if (shouldShowFinalStats) {
           // Display final stats
-          ui.showFinalStats(totalTokens, avgTps, elapsedMs, {
-            read: info.tokens?.cache?.read ?? 0,
-            write: info.tokens?.cache?.write ?? 0,
-            input: info.tokens?.input ?? 0,
-          });
+          ui.showFinalStats(totalTokens, avgTps, elapsedMs, model?.encoding);
 
           logger.info(
             `[TpsMeter] Session ${sessionId} complete: ${totalTokens} tokens in ${(elapsedMs / 1000).toFixed(1)}s (avg ${avgTps.toFixed(1)} TPS)`

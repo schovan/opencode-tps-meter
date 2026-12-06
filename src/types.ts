@@ -38,7 +38,7 @@ export interface Config {
   /** Whether to show elapsed time (default: false) */
   showElapsed: boolean;
 
-  /** Whether to show the prompt cache hit rate (default: true) */
+  /** Legacy display setting retained for config compatibility. */
   showCacheHit: boolean;
   /** Whether to show time to first token in the footer (default: false) */
   showTtft: boolean;
@@ -316,26 +316,10 @@ export interface DisplayState {
   totalTokens: number;
   /** Elapsed time in milliseconds */
   elapsedMs: number;
-  /** Optional prompt cache accounting for the current turn */
-  cache?: TokenCacheInfo;
+  /** Tokenizer selected for the current stream. */
+  tokenizer?: string;
   /** Optional per-agent display entries */
   agents?: AgentDisplayState[];
-}
-
-/**
- * Provider-reported prompt cache accounting.
- *
- * Mirrors OpenCode's `tokens.cache` plus the uncached `tokens.input`. `input` EXCLUDES
- * cache reads and writes, so the prompt-side total is `input + read + write` and the hit
- * rate is `read / (input + read + write)`.
- */
-export interface TokenCacheInfo {
-  /** Prompt tokens served from the cache. */
-  read: number;
-  /** Prompt tokens written to the cache. */
-  write: number;
-  /** Uncached prompt input tokens. */
-  input: number;
 }
 
 /**
@@ -354,6 +338,7 @@ export interface AgentDisplayState {
   totalTokens: number;
   /** Elapsed time since first token */
   elapsedMs: number;
+  tokenizer?: string;
 }
 
 /**
@@ -431,14 +416,14 @@ export interface UIManager {
     totalTokens: number,
     elapsedMs: number,
     agents?: AgentDisplayState[],
-    cache?: TokenCacheInfo
+    tokenizer?: string
   ): void;
   /** Displays final statistics immediately */
   showFinalStats(
     totalTokens: number,
     avgTps: number,
     elapsedMs: number,
-    cache?: TokenCacheInfo
+    tokenizer?: string
   ): void;
   /** Clears the display and cleans up resources */
   clear(): void;

@@ -19,6 +19,7 @@
 import { createTracker, settledTokenReading } from "../tracker.js";
 import { resolveModelTokenizer, type ModelTokenizer, type TokenizerStatus } from "../modelTokenizer.js";
 import { createStreamCounter, type StreamCounter } from "../streamCounter.js";
+import { isLlamaProvider, isLlamaTiming, LLAMA_TIMING_EVENT, type LlamaTiming } from "./llamaTiming.js";
 import { createMetrics } from "./metrics.js";
 import {
   CLEANUP_INTERVAL_MS,
@@ -49,6 +50,7 @@ import type {
 
 /** Event types the meter reacts to. Anything else is ignored. */
 const HANDLED_EVENT_TYPES: ReadonlySet<string> = new Set<V2AnyMeterEvent["type"]>([
+  LLAMA_TIMING_EVENT,
   "session.text.delta",
   "session.reasoning.delta",
   "session.text.ended",
@@ -98,8 +100,11 @@ export interface V2Snapshot {
   /** Agent that produced the current step, when known. */
   agent?: string;
   tokenizerStatus?: TokenizerStatus;
+  tokenizer?: string;
   providerStepRate?: boolean;
   providerReported?: boolean;
+  /** Generation timed inside llama.cpp, through its streamed decode counters. */
+  nativeTiming?: boolean;
   /** True when the turn was aborted; the reading is not trustworthy. */
   interrupted: boolean;
   /** Prompt tokens served from the cache this step (provider-reported). */
@@ -195,7 +200,8 @@ interface SessionState {
   lastTokenWallAt: number | null;
   lastPublishedAt: number;
   tokenizer?: ModelTokenizer;
-  /** Prompt cache accounting from the latest step, for display.
+  llama?: { sample: LlamaTiming; tracker: TPSTracker; receivedAt: number };
+  /** Prompt cache accounting from the latest step.
    *
    * `input` here is OpenCode's `tokens.input`, which EXCLUDES cache reads and writes, so
    * the prompt-side total is `input + read + write`.
@@ -284,6 +290,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
 
   const sessions = new Map<string, SessionState>();
   const metrics = createMetrics();
+  const pendingLlama = new Map<string, LlamaTiming>();
   const streamText = new Map<string, Map<string, StreamCounter>>();
   const publishTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Per session: fires when a live stream has gone quiet, to show its rate falling. */
@@ -431,7 +438,9 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     }
     state.lastPublishedWallAt = wallNow;
     const hostNow = state.lastTokenAt + (wallNow - state.lastTokenWallAt);
-    const instantTps = state.tracker.getInstantTPS(hostNow);
+    const instantTps = state.llama
+      ? llamaInstant(state.llama, wallNow - state.llama.receivedAt)
+      : state.tracker.getInstantTPS(hostNow);
     mutateSnapshots((draft) => {
       draft.set(sessionID, { ...current, instantTps });
     });
@@ -447,6 +456,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     streamText.delete(sessionID);
     toolInputs.delete(sessionID);
     stepStartedAt.delete(sessionID);
+    pendingLlama.delete(sessionID);
   }
 
   /**
@@ -522,8 +532,21 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       modelKey: attribution.key,
       agent: attribution.agent,
       tokenizerStatus: state?.tokenizer?.status,
+      tokenizer: state?.llama ? "llama.cpp" : state?.tokenizer?.encoding,
+      nativeTiming: state?.llama !== undefined,
       interrupted: turn.interrupted,
     };
+  }
+
+  function llamaAverage(sample: LlamaTiming): number {
+    return sample.tokens * 1000 / sample.decodeMs;
+  }
+
+  function llamaInstant(llama: NonNullable<SessionState["llama"]>, quietMs = 0): number {
+    if (llama.tracker.isRateReady()) {
+      return llama.tracker.getInstantTPS(llama.sample.decodeMs + quietMs);
+    }
+    return quietMs >= config.rollingWindowMs ? 0 : llamaAverage(llama.sample);
   }
 
   function publish(sessionID: string, active: boolean, now: number): void {
@@ -534,8 +557,9 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
 
     // Nothing goes on screen until a rate is measurable: a figure computed over a few
     // milliseconds is noise, and it is exactly what produced five-digit readings.
-    const totalTokens = state.tracker.getTotalTokens();
-    if (!state.tracker.isRateReady()) {
+    const llama = state.llama;
+    const totalTokens = llama?.sample.tokens ?? state.tracker.getTotalTokens();
+    if (!llama && !state.tracker.isRateReady()) {
       return;
     }
 
@@ -543,16 +567,16 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     state.lastPublishedAt = now;
     state.lastPublishedWallAt = Date.now();
     state.dirty = false;
-    const avgTps = state.tracker.getAverageTPS();
+    const avgTps = llama ? llamaAverage(llama.sample) : state.tracker.getAverageTPS();
     mutateSnapshots((draft) => {
       draft.set(sessionID, {
         sessionID,
         lastActivityAt: state.lastTokenWallAt ?? Date.now(),
         startedAt: sessionSpawnAt.get(sessionID) ?? state.firstTokenAt ?? now,
-        instantTps: state.tracker.getSmoothedTPS(),
+        instantTps: llama ? llamaInstant(llama) : state.tracker.getSmoothedTPS(),
         avgTps,
         totalTokens,
-        elapsedMs: state.tracker.getElapsedMs(),
+        elapsedMs: llama?.sample.decodeMs ?? state.tracker.getElapsedMs(),
         active,
         overheadTokens: overheadFor(sessionID),
         cacheReadTokens: state.cacheReadTokens,
@@ -659,7 +683,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     stepCache?: StepCacheFields
   ): boolean {
     const state = sessions.get(sessionID);
-    if (state?.tracker.isRateReady()) {
+    if (state?.llama || state?.tracker.isRateReady()) {
       publish(sessionID, false, now);
       return true;
     }
@@ -716,7 +740,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
         !state.dirty ||
         state.firstTokenAt === null ||
         state.lastTokenAt === null ||
-        state.tracker.getTotalTokens() <= 0
+        (!state.llama && state.tracker.getTotalTokens() <= 0)
       ) {
         return;
       }
@@ -740,7 +764,8 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     }
     state.dirty = true;
 
-    if (state.tracker.getSmoothedTPS() < config.minVisibleTPS) {
+    const rate = state.llama ? llamaInstant(state.llama) : state.tracker.getSmoothedTPS();
+    if (rate < config.minVisibleTPS) {
       return;
     }
 
@@ -762,6 +787,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
   function countDelta(sessionID: string, key: string, delta: string, at: number): void {
     metrics.onFirstToken(sessionID, at);
     const state = getSessionState(sessionID);
+    if (state.llama) return;
     const tokenizer = state.tokenizer ??= resolveModelTokenizer(undefined, undefined);
     if (!tokenizer) return;
     const cache = getStreamCache(sessionID);
@@ -852,6 +878,45 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       toTokenCount(tokens.output) + toTokenCount(tokens.reasoning);
   }
 
+  function handleLlamaTiming(data: LlamaTiming, at: number): void {
+    if (!isLlamaTiming(data)) return;
+    const { sessionID, requestStartedAt } = data;
+    const startedAt = stepStartedAt.get(sessionID);
+    if (startedAt === undefined) {
+      // The HTTP stream can emit a sample before OpenCode publishes step.started.
+      const pending = pendingLlama.get(sessionID);
+      if (!pending || requestStartedAt >= pending.requestStartedAt) pendingLlama.set(sessionID, data);
+      return;
+    }
+    if (requestStartedAt < startedAt ||
+        !isLlamaProvider(metrics.attributionOf(sessionID).model?.providerID)) return;
+
+    const state = getSessionState(sessionID);
+    const previous = state.llama;
+    if (previous && (requestStartedAt < previous.sample.requestStartedAt ||
+        (requestStartedAt === previous.sample.requestStartedAt &&
+          (data.tokens < previous.sample.tokens || data.decodeMs < previous.sample.decodeMs ||
+            (previous.sample.finished && !data.finished))))) return;
+    const receivedAt = Date.now();
+    const sameRequest = previous?.sample.requestStartedAt === requestStartedAt;
+    const tracker = sameRequest ? previous.tracker : createTracker({ rollingWindowMs: config.rollingWindowMs });
+    if (!sameRequest) tracker.recordTokens(0, 0);
+    const newTokens = sameRequest ? data.tokens - previous.sample.tokens : data.tokens;
+    if (newTokens > 0) tracker.recordTokens(newTokens, data.decodeMs);
+    state.llama = { sample: data, tracker, receivedAt };
+    if (!previous) streamText.delete(sessionID);
+    state.lastTokenAt = Math.max(state.lastTokenAt ?? at, at);
+    state.lastTokenWallAt = receivedAt;
+    if (state.firstTokenAt === null) {
+      state.firstTokenAt = at - data.decodeMs;
+      state.firstTokenWallAt = receivedAt;
+    }
+    if (!sessionSpawnAt.has(sessionID)) sessionSpawnAt.set(sessionID, state.firstTokenAt);
+    maybePublishActive(sessionID, state.lastTokenAt);
+    clearStallTimer(sessionID);
+    stallTimers.set(sessionID, setTimeout(() => republishStalled(sessionID), stallIntervalMs));
+  }
+
   function handleStepStarted(event: V2SessionStepStarted): void {
     const { sessionID, model, agent } = event.data;
     const state = getSessionState(sessionID);
@@ -866,7 +931,10 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       Number.isFinite(started) &&
       started <= created &&
       created - started < 86_400_000;
-    stepStartedAt.set(event.data.sessionID, plausible ? started : created);
+    stepStartedAt.set(sessionID, plausible ? started : created);
+    const pending = pendingLlama.get(sessionID);
+    pendingLlama.delete(sessionID);
+    if (pending) handleLlamaTiming(pending, created);
   }
 
   function handleToolCalled(event: V2SessionToolCalled): void {
@@ -946,7 +1014,16 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
     // reading stays on screen, frozen, until the next step streams.
     const startedAt = stepStartedAt.get(sessionID);
     const durationMs = startedAt === undefined ? 0 : Math.max(0, now - startedAt);
-    const reading = settledTokenReading(state?.tracker, providerTokens, durationMs);
+    const native = state?.llama?.sample;
+    const reading = native
+      ? {
+          totalTokens: native.finished ? native.tokens : providerTokens || native.tokens,
+          avgTps: llamaAverage(native),
+          elapsedMs: native.decodeMs,
+          providerStepRate: false,
+          providerReported: true,
+        }
+      : settledTokenReading(state?.tracker, providerTokens, durationMs);
     if (!publishFinal(sessionID, reading, overheadFor(sessionID), now, stepCache)) {
       // Nothing measurable to show, but the step's cache accounting still belongs on screen.
       mergeSnapshotCache(sessionID, stepCache);
@@ -1000,6 +1077,9 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       sweepStaleSessions(now);
 
       switch (event.type) {
+        case LLAMA_TIMING_EVENT:
+          handleLlamaTiming(event.data, eventTime(event, now));
+          break;
         case "session.text.delta":
         case "session.reasoning.delta":
           handleDelta(event);
@@ -1070,6 +1150,7 @@ export function createMeter(config: Config, hooks?: V2MeterHooks): V2Meter {
       }
       stallTimers.clear();
       sessions.clear();
+      pendingLlama.clear();
       streamText.clear();
       lastActivityAt.clear();
       sessionUsage.clear();

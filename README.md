@@ -14,9 +14,7 @@
 </div>
 
 ```
-╔═══════════════════════════════════════════════════╗
-║  92.4 TPS · avg 78.1 · 1,842 tok · cache 91%      ║
-╚═══════════════════════════════════════════════════╝
+92.4 TPS · avg 78.1 · 1,842 tok · tokenizer llama.cpp
 ```
 
 A live tokens-per-second meter plugin for OpenCode. Track AI token throughput in real-time with a configurable rolling window display. Only tracks **assistant role** messages — user and system messages are automatically excluded from metrics. File parts are also excluded from token counting.
@@ -28,10 +26,10 @@ A live tokens-per-second meter plugin for OpenCode. Track AI token throughput in
 ## Features
 
 - **Runs on both OpenCode generations** — one package, v1 and v2
-- **Live tokenized throughput** — Uses the active model's encoding for text and streamed reasoning, with rolling and average TPS.
+- **Live throughput** — Rolling and average TPS for text and reasoning, with native decode timing on supported llama.cpp connections.
 - **Provider-reported usage** — Shows the step's reported output total when available.
 - **Subagent throughput** — while subagents run, the footer shows `TPS Σ … | main … | explore …` on both hosts
-- **Prompt cache hit rate** — `cache 91% · session cache 64%` once a step settles
+- **Tokenizer** — the active encoding or `llama.cpp` when the server supplies decode timings
 - **Time to first token on v2** — in the detailed footer and the dashboard, and in the compact footer with `showTtft`
 - **Smart Filtering** — Counts only model output (text, reasoning and, on v2, tool-call arguments); excludes user prompts, tool results, patches, snapshots, and files
 - **Multi-Session Support** — Isolated tracking per session with automatic cleanup
@@ -188,7 +186,6 @@ TPS_METER_SHOW_AVERAGE=true
 TPS_METER_SHOW_INSTANT=true
 TPS_METER_SHOW_TOTAL_TOKENS=true
 TPS_METER_SHOW_ELAPSED=false
-TPS_METER_SHOW_CACHE_HIT=true
 TPS_METER_SHOW_TTFT=false
 
 # Color coding (visual feedback based on TPS speed)
@@ -212,7 +209,6 @@ Create `.opencode/tps-meter.json` in your project root:
   "showInstant": true,
   "showTotalTokens": true,
   "showElapsed": false,
-  "showCacheHit": true,
   "showTtft": false,
   "format": "compact",
   "minVisibleTPS": 0,
@@ -248,7 +244,7 @@ Footer: `92.4 TPS · avg 78.1 · 1,842 tok · 00:23`
 | `showInstant` | `boolean` | `true` | Show instantaneous TPS in display |
 | `showTotalTokens` | `boolean` | `true` | Show total token count |
 | `showElapsed` | `boolean` | `false` | Show elapsed time |
-| `showCacheHit` | `boolean` | `true` | Show the prompt cache hit rate (provider-reported) |
+| `showCacheHit` | `boolean` | `true` | Legacy option accepted for config compatibility |
 | `showTtft` | `boolean` | `false` | Show time to first token in the footer |
 | `format` | `string` | `"compact"` | Reserved: `compact`, `verbose` or `minimal` is accepted but does not change the display yet |
 | `minVisibleTPS` | `number` | `0` | Minimum TPS value to trigger display |
@@ -282,23 +278,6 @@ Enable visual feedback with color-coded TUI text based on token throughput speed
 
 ---
 
-## Cache Hit Rate
-
-OpenCode reports provider token usage as `{ input, output, reasoning, cache: { read, write } }`,
-where `input` EXCLUDES cache reads and writes. The meter therefore computes the prompt-side
-total as `input + cache.read + cache.write` and shows the cached share:
-
-```
-cache hit rate = cache.read / (input + cache.read + cache.write)
-```
-
-The meter appends `cache 91%` to the footer once a provider-reported step has settled. During
-streaming no cache accounting is available yet, so the segment is omitted rather than shown as
-`0%` — nothing appears until the first step of a session has finished, which is expected and not
-a fault. Toggle with `showCacheHit` / `TPS_METER_SHOW_CACHE_HIT`. The figure is whole-percent,
-and rounding never crosses the 100 boundary: `12000` cached of `12040` prompt tokens reads `99%`,
-not `100%` — only a prompt with nothing left uncached reads `100%`.
-
 ## Time to First Token
 
 TTFT is measured on v2 from the host's turn start to the first streamed token. The dashboard
@@ -322,13 +301,13 @@ first token.
 While output streams, the leading figure is the live rate:
 
 ```
-92.4 TPS · avg 78.1 · 1,842 tok
+92.4 TPS · avg 78.1 · 1,842 tok · tokenizer o200k_base
 ```
 
-Once the step settles it becomes the step's average, and the cache figures appear:
+Once the step settles the leading figure shows the step's average.
 
 ```
-78.1 TPS · avg 78.1 · 1,842 tok · cache 91% · session cache 64%
+78.1 TPS · avg 78.1 · 1,842 tok · tokenizer o200k_base
 ```
 
 `showElapsed: true` adds ` · 00:23`, and `showTtft: true` (v2) adds ` · ttft 1.2s`. On v2,
@@ -345,7 +324,7 @@ TPS Σ 318 | main 63 | explore(9B5c) 91 | explore(A1dF) 86 | general 78 | +2
 ### Toast (v1, opt-in with `toastFallback`)
 
 ```
-TPS: 92.4 (avg 78.1) | tokens: 1,842 | 00:23 | cache: 91%
+TPS: 92.4 (avg 78.1) | tokens: 1,842 | 00:23 | tokenizer o200k_base
 ```
 
 Each active subagent gets its own line below it.
@@ -379,9 +358,11 @@ The meter uses the provider and model ID from each assistant step to select an e
 
 Known OpenAI models use `o200k_base` or `cl100k_base`. Other models use a registry proxy when available, with `o200k_base` as the general fallback. Counts from a substitute vocabulary are approximate. [OpenAI's encoding map](https://github.com/openai/tiktoken/blob/main/tiktoken/model.py)
 
-The footer keeps the original compact format. Live TPS and token totals come from the streamed content. When a step finishes, its total uses provider-reported output and reasoning when available, which can include hidden reasoning. A step with provider usage and timing but no local count can show usage divided by the whole step duration.
+The compact footer shows the selected tokenizer during and after streaming. For locally tokenized output, the live total comes from the stream and the settled total uses provider-reported output and reasoning when available. That total can include hidden reasoning. A step with provider usage and timing but no local count can show usage divided by the whole step duration.
 
-Local aliases such as `llama-cpp/Qwen4-35B-A3B-UD-IQ4_XS` automatically receive `o200k_base`. Of the four encodings shipped by oc-tokenizer, it had the lowest overall token-count error in a 26-sample comparison against the Qwen4 reference, covering reasoning, English answers, code, Chinese, and multilingual text. [Qwen4 reference tokenizer](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c/README-tokenizer.md)
+On OpenCode 2, the `llama-cpp` and `llamacpp` providers use llama.cpp's generated-token counts and decode time when the server returns them. The plugin requests `timings_per_token` on streamed chat completions. Those counts cover both thinking and answer tokens while excluding prompt processing from the TPS calculation. The footer shows `tokenizer llama.cpp` once a timing sample arrives. [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+
+When native timings are unavailable, Qwen4 aliases such as `Qwen4-35B-A3B-UD-IQ4_XS` use `o200k_base`. Of the four encodings shipped by oc-tokenizer, it had the lowest overall token-count error in a 26-sample comparison against the Qwen4 reference, covering reasoning, English answers, code, Chinese, and multilingual text. [Qwen4 reference tokenizer](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c/README-tokenizer.md)
 
 The old `fallbackTokenHeuristic` and `TPS_METER_FALLBACK_HEURISTIC` settings are accepted and ignored. Saved heuristic calibration factors and oc-tokenizer's chat-overhead multipliers have no effect on the meter. Historical throughput ledger entries remain available in the dashboard.
 
@@ -451,7 +432,7 @@ Tool results, snapshots, patches and file contents are ignored: they are not tok
 
 ### How the Rate Is Measured
 
-The rolling and average rates describe **output observed by OpenCode**. Provider buffering, host batching, network delays, reasoning summaries, and hidden reasoning all affect what the plugin sees. OpenCode v2 typically buffers deltas for about 100 ms. The meter distributes a token-count change across the interval between arrivals. Actual server-side inference throughput requires timing from the inference server.
+When the footer shows `tokenizer llama.cpp`, the meter uses the inference server's decode timing. With a local encoding such as `o200k_base`, the rates describe **output observed by OpenCode**. Provider buffering, host batching, network delays, reasoning summaries, and hidden reasoning all affect what the plugin sees. OpenCode v2 typically buffers deltas for about 100 ms. The meter distributes each locally counted change across the interval between arrivals.
 
 - **The opening chunk counts toward the total but never toward a rate.** It was generated over an
   interval the meter never saw (time to first token included). Dividing it by the few milliseconds

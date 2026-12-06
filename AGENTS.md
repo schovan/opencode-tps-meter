@@ -184,7 +184,10 @@ Never import `src/ui.ts` or `src/types.ts` event types from v2 code — those ar
 
 Use the active model's encoding for the accumulated content of each part. A BPE merge can
 decrease the token total, so forward signed changes to the tracker. Use the same timestamp
-path for text, reasoning, and tool arguments. Describe proxy and fallback accuracy in the documentation. Keep tokenizer details out of the meter text.
+path for text, reasoning, and tool arguments. The compact meter names the selected tokenizer. On v2,
+use llama.cpp's cumulative generated tokens and decode milliseconds when its HTTP stream provides
+both. The server emits numeric samples through plugin RPC, and the TUI stops local tokenization for
+the step once it has accepted a native sample.
 
 ### Event Flow (v1)
 1. `message.part.updated` → Count delta tokens → Update tracker → Throttled UI update
@@ -355,7 +358,7 @@ the server configuration. Earlier v2 builds may also require the entry under `pl
 - `TPS_METER_MIN_VISIBLE_TPS` (number, default: 0)
 - `TPS_METER_SHOW_AVERAGE` / `_SHOW_INSTANT` / `_SHOW_TOTAL_TOKENS` (boolean, default: true)
 - `TPS_METER_SHOW_ELAPSED` (boolean, default: false)
-- `TPS_METER_SHOW_CACHE_HIT` (boolean, default: true)
+- `TPS_METER_SHOW_CACHE_HIT` (legacy, accepted for config compatibility)
 - `TPS_METER_SHOW_TTFT` (boolean, default: false; v2 compact footer)
 - `TPS_METER_FORMAT` (compact|verbose|minimal; accepted, but no renderer reads it yet)
 - `TPS_METER_FALLBACK_HEURISTIC` (legacy, accepted for config compatibility)

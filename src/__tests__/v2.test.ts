@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, setSystemTime } from "bun:
 
 import { createMeter as createRealMeter, type V2Snapshot } from "../v2/meter.js";
 import { loadConfigSync } from "../config.js";
+import { LLAMA_TIMING_EVENT } from "../v2/llamaTiming.js";
 import type { V2UnknownEvent } from "../v2/types.js";
 import { modelStep, withModelSteps } from "./modelFixtures.js";
 
@@ -754,6 +755,7 @@ describe("v2 plugin entries", () => {
     // The v2 events that replace v1's message.* family, plus the step/tool/execution
     // events Tier 2 needs for attribution and turn decomposition.
     expect([...handlers.keys()].sort()).toEqual([
+      LLAMA_TIMING_EVENT,
       "session.execution.failed",
       "session.execution.interrupted",
       "session.execution.started",
@@ -779,6 +781,7 @@ describe("v2 plugin entries", () => {
 
     expect(slotDisposed).toBe(true);
     expect(removedHandlers.sort()).toEqual([
+      LLAMA_TIMING_EVENT,
       "session.execution.failed",
       "session.execution.interrupted",
       "session.execution.started",

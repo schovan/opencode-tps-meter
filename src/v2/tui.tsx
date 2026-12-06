@@ -19,10 +19,11 @@
  */
 
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { LLAMA_TIMING_EVENT } from "./llamaTiming.js";
 import { AGGREGATE_TICK_INTERVAL_MS } from "../constants.js";
 import { defaultConfig, loadConfigSync } from "../config.js";
 import { createPacedFooter } from "../tuiDisplay.js";
-import { formatCacheHit, formatMeterText, formatSessionCacheHit } from "../format.js";
+import { formatMeterText } from "../format.js";
 import type { Config } from "../types.js";
 import {
   aggregateReading,
@@ -625,14 +626,7 @@ function CommandLayer(props: {
         if (s.toolMs > 0) parts.push(`tools ${ms(s.toolMs)}`);
         if (s.ttftMs > 0) parts.push(`ttft ${ms(s.ttftMs)}`);
         if (s.overheadTokens > 0) parts.push(`+${s.overheadTokens} overhead`);
-        const cache = formatCacheHit(s);
-        if (cache !== null) {
-          parts.push(`cache ${cache}`);
-        }
-        const sessionCache = formatSessionCacheHit(s);
-        if (sessionCache !== null) {
-          parts.push(`session cache ${sessionCache}`);
-        }
+        if (s.tokenizer) parts.push(`tokenizer ${s.tokenizer}`);
         return parts.join(" · ");
       })
       .join(" | ");
@@ -777,6 +771,12 @@ export function setupTui(ctx: V2TuiContext): V2Cleanup | void {
           }
         })
       );
+    }
+
+    try {
+      disposers.push(ctx.data.on(LLAMA_TIMING_EVENT, (event) => meter.handleEvent(event as unknown as V2UnknownEvent)));
+    } catch {
+      // Earlier OpenCode versions can still meter their streamed text and reasoning.
     }
 
     disposers.push(

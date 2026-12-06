@@ -1,11 +1,8 @@
 /**
  * OpenCode v2 server plugin entry.
  *
- * Scope note: unlike v1, the v2 server context exposes no UI surface — there is no
- * `client`, no toast API, and no way to publish TUI events from a server plugin. The
- * meter therefore renders exclusively from the v2 TUI entry (src/v2/tui.tsx); this entry
- * exists so the package registers cleanly under v2's `plugins` array, and so measurements
- * only reachable below the streaming pipeline are available to embedders and tests.
+ * The TUI renders in a separate process. The server reads llama.cpp decode timings
+ * from the provider response and sends the numeric samples to the TUI as RPC events.
  *
  * The v1 `toastFallback` option has no effect here.
  *
@@ -15,6 +12,7 @@
 import { defaultConfig, loadConfigSync } from "../config.js";
 import type { Config } from "../types.js";
 import { createMeter, type V2Meter, type V2Snapshot } from "./meter.js";
+import { isLlamaProvider, llamaTimingRpc, observeLlamaTimings, requestLlamaTimings } from "./llamaTiming.js";
 import type {
   V2Cleanup,
   V2HttpHookInput,
@@ -49,13 +47,7 @@ export function getSnapshots(): ReadonlyMap<string, V2Snapshot> {
   return activeMeter?.getSnapshots() ?? new Map<string, V2Snapshot>();
 }
 
-/**
- * Wire-level timings observed by the server half.
- *
- * NOTE: server and TUI are separate processes with no shared memory, so these numbers
- * cannot reach the on-screen meter as things stand. They are exposed for embedders and for
- * the day a plugin-owned channel between the two halves exists.
- */
+/** Request-to-headers timings observed by the server and exposed to embedders. */
 export function getWireTimings(): ReadonlyMap<string, WireTiming> {
   return wireTimings;
 }
@@ -97,23 +89,50 @@ export function setupServer(ctx: V2ServerContext): V2Cleanup | void {
     }
   })();
 
-  // Wire-level TTFB. Both hook bodies are one-shot streams — reading either would consume
-  // the payload out from under the provider — so only timestamps are taken here.
   const dispatchedAt = new Map<string, number>();
+  const llamaRequests = new WeakMap<Request, number>();
+  const rpc = ctx.rpc;
+  const llamaTiming = ctx.session?.hook && rpc
+    ? Promise.resolve().then(() => rpc.register(llamaTimingRpc, {})).catch(() => undefined)
+    : undefined;
 
   if (ctx.session?.hook) {
     try {
-      ctx.session.hook("http.request", (input: V2HttpHookInput) => {
+      ctx.session.hook("http.request", async (input: V2HttpHookInput) => {
         const sessionID = input?.sessionID;
         if (typeof sessionID === "string" && sessionID.length > 0) {
           dispatchedAt.set(sessionID, Date.now());
         }
+        const request = input.request;
+        if (!llamaTiming || !sessionID || !request || input.kind !== "primary" ||
+            !isLlamaProvider(input.model?.providerID) || request.method !== "POST" ||
+            !new URL(request.url).pathname.endsWith("/chat/completions")) return;
+        try {
+          if (!await llamaTiming) return;
+          const startedAt = Date.now();
+          input.request = await requestLlamaTimings(request);
+          llamaRequests.set(input.request, startedAt);
+        } catch {
+          // Keep the original request when the provider uses an incompatible payload.
+        }
       });
 
-      ctx.session.hook("http.response", (input: V2HttpHookInput) => {
+      ctx.session.hook("http.response", async (input: V2HttpHookInput) => {
         const sessionID = input?.sessionID;
         if (typeof sessionID !== "string" || sessionID.length === 0) {
           return;
+        }
+        const requestStartedAt = input.request && llamaRequests.get(input.request);
+        if (requestStartedAt !== undefined && input.response) {
+          const publisher = await llamaTiming;
+          if (publisher && !controller.signal.aborted) {
+            input.response = observeLlamaTimings(
+              input.response, sessionID, requestStartedAt, config.updateIntervalMs,
+              async (sample) => {
+                if (!controller.signal.aborted) await publisher.events.emit("llamaTiming", sample);
+              }
+            );
+          }
         }
         const started = dispatchedAt.get(sessionID);
         if (started === undefined) {
@@ -130,14 +149,14 @@ export function setupServer(ctx: V2ServerContext): V2Cleanup | void {
           wireTimings.set(sessionID, {
             ttfbMs: elapsed,
             samples: 1,
-            providerID: input?.providerID,
+            providerID: input.model?.providerID ?? input.providerID,
           });
           return;
         }
         wireTimings.set(sessionID, {
           ttfbMs: (existing.ttfbMs * existing.samples + elapsed) / (existing.samples + 1),
           samples: existing.samples + 1,
-          providerID: input?.providerID ?? existing.providerID,
+          providerID: input.model?.providerID ?? input.providerID ?? existing.providerID,
         });
       });
     } catch {

@@ -37,10 +37,7 @@ interface SessionState {
   /** Local time of the most recent token; feeds snapshot `lastActivityAt`. */
   lastTokenAt: number | null;
   lastPublishedAt: number;
-  /**
-   * A reasoning part produced tokens this step. When none did, provider-reported reasoning
-   * was generated out of sight and must not be compared with what streamed.
-   */
+  tokenizer?: string;
   /** Prompt cache accounting for the current turn, from the latest message.updated. */
   cacheReadTokens: number;
   cacheWriteTokens: number;
@@ -54,6 +51,7 @@ interface TuiSnapshot {
   totalTokens: number;
   elapsedMs: number;
   active: boolean;
+  tokenizer?: string;
   cacheReadTokens: number;
   cacheWriteTokens: number;
   inputTokens: number;
@@ -474,6 +472,7 @@ const tui: TuiPlugin = async (api) => {
       totalTokens,
       elapsedMs: state.tracker.getElapsedMs(),
       active,
+      tokenizer: state.tokenizer,
       cacheReadTokens: state.cacheReadTokens,
       cacheWriteTokens: state.cacheWriteTokens,
       inputTokens: state.inputTokens,
@@ -564,6 +563,7 @@ const tui: TuiPlugin = async (api) => {
       totalTokens,
       elapsedMs,
       active: false,
+      tokenizer: state?.tokenizer,
       cacheReadTokens: state?.cacheReadTokens ?? 0,
       cacheWriteTokens: state?.cacheWriteTokens ?? 0,
       inputTokens: state?.inputTokens ?? 0,
@@ -665,7 +665,11 @@ const tui: TuiPlugin = async (api) => {
     const model = messageModels.get(messageId) ?? resolveModelTokenizer(undefined, undefined);
     if (!model) return;
     const count = countPartTokens(getPartTextCache(sessionId), `${messageId}:${partId}`, model, text, snapshot);
-    if (count !== undefined) recordTokenCount(sessionId, count);
+
+    if (count !== undefined) {
+      getSessionState(sessionId).tokenizer = model.encoding;
+      recordTokenCount(sessionId, count);
+    }
   }
 
   function recordTokenCount(sessionId: string, tokenCount: number): boolean {
@@ -744,6 +748,7 @@ const tui: TuiPlugin = async (api) => {
     const cacheWriteTokens = info.tokens.cache?.write ?? 0;
     const inputTokens = info.tokens.input ?? 0;
     const cachedSession = getSessionState(sessionId);
+    cachedSession.tokenizer ??= messageModels.get(info.id)?.encoding;
     cachedSession.cacheReadTokens = cacheReadTokens;
     cachedSession.cacheWriteTokens = cacheWriteTokens;
     cachedSession.inputTokens = inputTokens;
