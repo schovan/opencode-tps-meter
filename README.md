@@ -14,7 +14,7 @@
 </div>
 
 ```
-92.4 TPS · avg 78.1 · 1,842 tok · llama.cpp ·
+· 92.4 TPS · avg 78.1 · 1,842 tok · llama.cpp ·
 ```
 
 A live tokens-per-second meter plugin for OpenCode. Track AI token throughput in real-time with a configurable rolling window display. Only tracks **assistant role** messages — user and system messages are automatically excluded from metrics. File parts are also excluded from token counting.
@@ -286,7 +286,7 @@ footer next to tool time and overhead. Set `showTtft: true` (or `TPS_METER_SHOW_
 keep it in the compact footer as well:
 
 ```
-92.4 TPS · avg 78.1 · 1,842 tok · o200k_base · ttft 1.2s ·
+· 92.4 TPS · avg 78.1 · 1,842 tok · o200k_base · ttft 1.2s ·
 ```
 
 It stays on the last measured turn until the next one starts, and is omitted while the value is
@@ -301,13 +301,13 @@ first token.
 While output streams, the leading figure is the live rate:
 
 ```
-92.4 TPS · avg 78.1 · 1,842 tok · o200k_base ·
+· 92.4 TPS · avg 78.1 · 1,842 tok · o200k_base ·
 ```
 
 Once the step settles the leading figure shows the step's average.
 
 ```
-78.1 TPS · avg 78.1 · 1,842 tok · o200k_base ·
+· 78.1 TPS · avg 78.1 · 1,842 tok · o200k_base ·
 ```
 
 `showElapsed: true` adds ` · 00:23`, and `showTtft: true` (v2) adds ` · ttft 1.2s`. On v2,
@@ -318,7 +318,7 @@ While subagents generate, the footer switches to the family line. Same-named sub
 short session-id suffix:
 
 ```
-TPS Σ 318 | main 63 | explore(9B5c) 91 | explore(A1dF) 86 | general 78 | +2 ·
+· TPS Σ 318 | main 63 | explore(9B5c) 91 | explore(A1dF) 86 | general 78 | +2 ·
 ```
 
 ### Toast (v1, opt-in with `toastFallback`)

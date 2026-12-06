@@ -23,7 +23,7 @@ export function createPacedFooter(
     const render = () => {
       rendered = text;
       lastRenderedAt = text ? Date.now() : 0;
-      setDisplay(text ? `${text} ·` : "");
+      setDisplay(text ? `· ${text} ·` : "");
     };
     const remaining = lastRenderedAt + intervalMs - Date.now();
     if (remaining <= 0) {

@@ -341,7 +341,7 @@ describe("TUI plugin", () => {
     await setup.flush();
     const frame = setup.captureCharFrame();
 
-    expect(frame.trim()).toEndWith("10 tok · o200k_base ·");
+    expect(frame.trim()).toMatch(/^· .*10 tok · o200k_base ·$/);
     expect(frame).not.toContain("cache");
   });
 
